@@ -1,0 +1,89 @@
+services:
+  dynamodb-local:
+    image: amazon/dynamodb-local:latest
+    container_name: orbit-dynamodb-local
+    command: "-jar DynamoDBLocal.jar -sharedDb -inMemory"
+    ports:
+      - "8001:8000"
+    networks:
+      - orbit-net
+
+  audit-service:
+    build:
+      context: .
+      dockerfile: services/AuditService/Dockerfile
+    container_name: orbit-audit-service
+    environment:
+      ASPNETCORE_ENVIRONMENT: Local
+      DynamoDb__ServiceUrl: http://dynamodb-local:8000
+      DynamoDb__Region: ap-south-1
+      DynamoDb__TableName: orbit-local-audit-events
+      DynamoDb__AutoCreateTable: "true"
+    ports:
+      - "5002:5002"
+      - "5102:5102"
+    depends_on:
+      - dynamodb-local
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:5002/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - orbit-net
+
+  supplier-service:
+    build:
+      context: .
+      dockerfile: services/SupplierService/Dockerfile
+    container_name: orbit-supplier-service
+    environment:
+      ASPNETCORE_ENVIRONMENT: Local
+      DynamoDb__ServiceUrl: http://dynamodb-local:8000
+      DynamoDb__Region: ap-south-1
+      DynamoDb__TableName: orbit-local-suppliers
+      DynamoDb__AutoCreateTable: "true"
+      AuditService__GrpcEndpoint: http://audit-service:5102
+      AuditService__DeadlineSeconds: "3"
+    ports:
+      - "5001:5001"
+      - "5101:5101"
+    depends_on:
+      dynamodb-local:
+        condition: service_started
+      audit-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:5001/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - orbit-net
+
+  frontend:
+    build:
+      context: .
+      dockerfile: frontend/Dockerfile
+    container_name: orbit-frontend
+    ports:
+      - "3000:8080"
+    depends_on:
+      supplier-service:
+        condition: service_healthy
+      audit-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+    networks:
+      - orbit-net
+
+networks:
+  orbit-net:
+    driver: bridge

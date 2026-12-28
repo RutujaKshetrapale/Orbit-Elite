@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="AWSSDK.DynamoDBv2" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\SupplierService.Application\SupplierService.Application.csproj" />
+    <ProjectReference Include="..\SupplierService.Domain\SupplierService.Domain.csproj" />
+    <ProjectReference Include="..\..\..\Orbit.BuildingBlocks\src\Orbit.BuildingBlocks\Orbit.BuildingBlocks.csproj" />
+  </ItemGroup>
+</Project>
