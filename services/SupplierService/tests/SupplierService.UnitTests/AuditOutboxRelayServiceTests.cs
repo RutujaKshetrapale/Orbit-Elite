@@ -306,7 +306,7 @@ public sealed class AuditOutboxRelayServiceTests
 
         Assert.Equal(1, summary.DeliveredCount);
         Assert.Equal(0, summary.DeadLetteredCount);
-        Assert.Equal(["evt_ok_1"], deliveredIds);
+        Assert.Equal(new[] { "evt_ok_1" }, deliveredIds);
         Assert.Equal(0, repo.ActiveCount);
     }
 
@@ -474,12 +474,12 @@ public sealed class AuditOutboxRelayServiceTests
         OutboxFlushSummary first = await relay.FlushPendingAsync(CancellationToken.None);
         Assert.Equal(1, first.DeadLetteredCount);
         Assert.Equal(1, first.DeliveredCount);
-        Assert.Equal(["evt_3_ready"], delivered);
+        Assert.Equal(new[] { "evt_3_ready" }, delivered);
 
         // Second flush delivers evt_4_ready even while evt_2_backoff is still waiting in backoff
         OutboxFlushSummary second = await relay.FlushPendingAsync(CancellationToken.None);
         Assert.Equal(1, second.DeliveredCount);
-        Assert.Equal(["evt_3_ready", "evt_4_ready"], delivered);
+        Assert.Equal(new[] { "evt_3_ready", "evt_4_ready" }, delivered);
         Assert.Equal(1, repo.ActiveCount); // only evt_2_backoff remains
     }
 

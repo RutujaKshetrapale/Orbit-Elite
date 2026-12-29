@@ -44,7 +44,7 @@ public static class DynamoDbTestEnvironment
             ?? "http://localhost:8001";
 }
 
-public sealed class IsolatedSupplierDynamoDbScope : IAsyncLifetime
+public sealed class IsolatedSupplierDynamoDbScope : IAsyncDisposable
 {
     public string TableName { get; } = $"orbit-test-sup-{Guid.NewGuid():N}";
     public IOptions<DynamoDbOptions> Options { get; }
@@ -79,7 +79,7 @@ public sealed class IsolatedSupplierDynamoDbScope : IAsyncLifetime
         await Client.DescribeTableAsync(TableName, CancellationToken.None);
     }
 
-    public async Task DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
         try
         {
@@ -139,7 +139,7 @@ public sealed class InProcessAuditGrpcHost : WebApplicationFactory<AuditApi::Pro
                 services.AddSingleton(dynamoMock);
 
                 services.RemoveAll<IAuditRepository>();
-                services.AddSingleton(_customRepository);
+                services.AddSingleton<IAuditRepository>(_customRepository);
                 return;
             }
 

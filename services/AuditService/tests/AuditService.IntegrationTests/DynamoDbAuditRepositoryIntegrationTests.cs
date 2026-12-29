@@ -1,5 +1,6 @@
 using Amazon.DynamoDBv2;
 using Amazon.DynamoDBv2.Model;
+using AuditService.Application.Abstractions;
 using AuditService.Domain.Entities;
 using AuditService.Infrastructure.Persistence;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -102,13 +103,13 @@ public sealed class DynamoDbAuditRepositoryIntegrationTests : IAsyncLifetime
             payloadJson: "{\"step\":2}",
             timestampUtc: t0.AddSeconds(5));
 
-        Application.Abstractions.AuditAppendResult firstAppend = await _repository.AppendAsync(older, CancellationToken.None);
-        Application.Abstractions.AuditAppendResult secondAppend = await _repository.AppendAsync(newer, CancellationToken.None);
+        AuditAppendResult firstAppend = await _repository.AppendAsync(older, CancellationToken.None);
+        AuditAppendResult secondAppend = await _repository.AppendAsync(newer, CancellationToken.None);
 
         Assert.False(firstAppend.AlreadyExisted);
         Assert.False(secondAppend.AlreadyExisted);
 
-        Application.Abstractions.PagedAuditResult page1 = await _repository.QueryByResourceAsync(
+        PagedAuditResult page1 = await _repository.QueryByResourceAsync(
             "SUPPLIER",
             "sup_iso_1",
             limit: 1,
@@ -120,7 +121,7 @@ public sealed class DynamoDbAuditRepositoryIntegrationTests : IAsyncLifetime
         Assert.Equal("SUPPLIER_VERIFIED", page1Item.Action);
         Assert.NotNull(page1.NextCursor);
 
-        Application.Abstractions.PagedAuditResult page2 = await _repository.QueryByResourceAsync(
+        PagedAuditResult page2 = await _repository.QueryByResourceAsync(
             "SUPPLIER",
             "sup_iso_1",
             limit: 1,
@@ -152,13 +153,13 @@ public sealed class DynamoDbAuditRepositoryIntegrationTests : IAsyncLifetime
             payloadJson: "{\"supplier_id\":\"sup_dup_1\"}",
             timestampUtc: ts);
 
-        Application.Abstractions.AuditAppendResult first = await _repository.AppendAsync(auditEvent, CancellationToken.None);
-        Application.Abstractions.AuditAppendResult duplicate = await _repository.AppendAsync(auditEvent, CancellationToken.None);
+        AuditAppendResult first = await _repository.AppendAsync(auditEvent, CancellationToken.None);
+        AuditAppendResult duplicate = await _repository.AppendAsync(auditEvent, CancellationToken.None);
 
         Assert.False(first.AlreadyExisted);
         Assert.True(duplicate.AlreadyExisted);
 
-        Application.Abstractions.PagedAuditResult stored = await _repository.QueryByResourceAsync(
+        PagedAuditResult stored = await _repository.QueryByResourceAsync(
             "SUPPLIER",
             "sup_dup_1",
             limit: 10,
@@ -192,7 +193,7 @@ public sealed class DynamoDbAuditRepositoryIntegrationTests : IAsyncLifetime
 
         await _repository.AppendAsync(evt, CancellationToken.None);
 
-        Application.Abstractions.PagedAuditResult byDate = await _repository.QueryByDateBucketAsync(
+        PagedAuditResult byDate = await _repository.QueryByDateBucketAsync(
             "2026-12-29",
             limit: 10,
             cursor: null,

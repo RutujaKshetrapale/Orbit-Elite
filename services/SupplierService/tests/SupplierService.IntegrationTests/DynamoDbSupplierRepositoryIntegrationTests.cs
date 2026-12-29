@@ -294,6 +294,6 @@ public sealed class DynamoDbSupplierRepositoryIntegrationTests
         IReadOnlyList<AuditOutboxItem> ready = await scope.Repository.GetPendingAuditOutboxAsync(maxItems: 4, asOfUtc: t0.AddSeconds(2), CancellationToken.None);
 
         Assert.Equal(4, ready.Count);
-        Assert.Equal(["evt_ready_1", "evt_ready_2", "evt_ready_3", "evt_ready_4"], ready.Select(r => r.EventId).ToArray());
+        Assert.Equal(new[] { "evt_ready_1", "evt_ready_2", "evt_ready_3", "evt_ready_4" }, ready.Select(r => r.EventId).ToArray());
     }
 }

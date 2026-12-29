@@ -48,7 +48,7 @@ public sealed class OutboxEndToEndIntegrationTests
         }
     }
 
-    private sealed class IsolatedAuditDynamoDbScope : IAsyncLifetime
+    private sealed class IsolatedAuditDynamoDbScope : IAsyncDisposable
     {
         public string TableName { get; } = $"orbit-test-aud-{Guid.NewGuid():N}";
         public DynamoDbAuditRepository Repository { get; }
@@ -76,7 +76,7 @@ public sealed class OutboxEndToEndIntegrationTests
             await _client.DescribeTableAsync(TableName, CancellationToken.None);
         }
 
-        public async Task DisposeAsync()
+        public async ValueTask DisposeAsync()
         {
             try
             {
