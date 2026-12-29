@@ -47,17 +47,16 @@ public sealed class DynamoDbClientFactoryTests
     }
 
     [Fact]
-    public void Create_ShouldUseRegionEndpointWithoutServiceUrl_WhenServiceUrlIsNotConfigured()
+    public void CreateClientConfig_ShouldUseRegionEndpointWithoutServiceUrl_WhenServiceUrlIsNotConfigured()
     {
-        IOptions<DynamoDbOptions> options = Options.Create(new DynamoDbOptions
+        DynamoDbOptions options = new()
         {
             ServiceUrl = null,
             Region = "ap-south-1",
             TableName = "orbit-staging-suppliers"
-        });
+        };
 
-        using IAmazonDynamoDB client = DynamoDbClientFactory.Create(options);
-        AmazonDynamoDBConfig config = Assert.IsType<AmazonDynamoDBConfig>(client.Config);
+        AmazonDynamoDBConfig config = DynamoDbClientFactory.CreateClientConfig(options);
 
         Assert.Null(config.ServiceURL);
         Assert.Equal(RegionEndpoint.APSouth1, config.RegionEndpoint);

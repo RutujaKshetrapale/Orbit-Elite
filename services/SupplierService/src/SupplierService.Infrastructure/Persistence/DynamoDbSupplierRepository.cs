@@ -126,7 +126,7 @@ public sealed class DynamoDbSupplierRepository(
             ConsistentRead = true
         }, cancellationToken);
 
-        return response.IsItemSet && response.Item.Count > 0
+        return response.Item is not null && response.Item.Count > 0
             ? MapToDomain(response.Item)
             : null;
     }
@@ -160,7 +160,7 @@ public sealed class DynamoDbSupplierRepository(
             ExclusiveStartKey = DecodeCursor(cursor)
         }, cancellationToken);
 
-        List<Supplier> items = response.Items.Select(MapToDomain).ToList();
+        List<Supplier> items = (response.Items ?? []).Select(MapToDomain).ToList();
         return new PagedSuppliersResult(items, EncodeCursor(response.LastEvaluatedKey), limit);
     }
 
@@ -191,7 +191,7 @@ public sealed class DynamoDbSupplierRepository(
                 ExclusiveStartKey = exclusiveStartKey
             }, cancellationToken);
 
-            foreach (Dictionary<string, AttributeValue> raw in response.Items)
+            foreach (Dictionary<string, AttributeValue> raw in response.Items ?? [])
             {
                 collected.Add(MapOutboxToDomain(raw));
                 if (collected.Count >= targetCount)
@@ -458,7 +458,7 @@ public sealed class DynamoDbSupplierRepository(
             ScanIndexForward = false
         }, cancellationToken);
 
-        return response.Items.Select(MapOutboxToDomain).ToList();
+        return (response.Items ?? []).Select(MapOutboxToDomain).ToList();
     }
 
     private async Task<CreateSupplierPersistenceResult?> TryGetIdempotentSupplierAsync(
@@ -476,7 +476,7 @@ public sealed class DynamoDbSupplierRepository(
             ConsistentRead = true
         }, cancellationToken);
 
-        if (!idemp.IsItemSet || !idemp.Item.TryGetValue("supplier_id", out AttributeValue? supId))
+        if (idemp.Item is null || !idemp.Item.TryGetValue("supplier_id", out AttributeValue? supId))
         {
             return null;
         }

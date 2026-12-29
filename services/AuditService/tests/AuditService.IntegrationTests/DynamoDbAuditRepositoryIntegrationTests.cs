@@ -130,7 +130,19 @@ public sealed class DynamoDbAuditRepositoryIntegrationTests : IAsyncLifetime
 
         AuditEvent page2Item = Assert.Single(page2.Items);
         Assert.Equal("evt_aud_1", page2Item.EventId);
-        Assert.Null(page2.NextCursor);
+
+        if (page2.NextCursor is not null)
+        {
+            PagedAuditResult page3 = await _repository.QueryByResourceAsync(
+                "SUPPLIER",
+                "sup_iso_1",
+                limit: 1,
+                cursor: page2.NextCursor,
+                CancellationToken.None);
+
+            Assert.Empty(page3.Items);
+            Assert.Null(page3.NextCursor);
+        }
     }
 
     [Fact]

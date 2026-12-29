@@ -23,7 +23,7 @@ public sealed class SupplierTableInitializer(
         try
         {
             ListTablesResponse existing = await dynamoDb.ListTablesAsync(cancellationToken);
-            if (existing.TableNames.Contains(options.TableName, StringComparer.Ordinal))
+            if (existing.TableNames is not null && existing.TableNames.Contains(options.TableName, StringComparer.Ordinal))
             {
                 logger.LogInformation("DynamoDB table {TableName} already exists", options.TableName);
                 return;

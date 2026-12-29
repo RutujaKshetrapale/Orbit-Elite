@@ -11,32 +11,40 @@ public static class DynamoDbClientFactory
     public const string LocalDummyAccessKeyId = "AKIAORBITLOCAL000001";
     public const string LocalDummySecretAccessKey = "orbitLocalDummySecretKey0000000000000001";
 
-    public static IAmazonDynamoDB Create(IOptions<DynamoDbOptions> optionsAccessor)
+    public static AmazonDynamoDBConfig CreateClientConfig(DynamoDbOptions options)
     {
-        DynamoDbOptions options = optionsAccessor.Value;
         string region = string.IsNullOrWhiteSpace(options.Region) ? "ap-south-1" : options.Region.Trim();
 
         if (!string.IsNullOrWhiteSpace(options.ServiceUrl))
         {
             string serviceUrl = options.ServiceUrl.Trim();
-            AmazonDynamoDBConfig localConfig = new()
+            return new AmazonDynamoDBConfig
             {
                 ServiceURL = serviceUrl,
                 UseHttp = serviceUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase),
                 AuthenticationRegion = region
             };
-
-            // DynamoDB Local requires valid-format dummy credentials only; no real AWS credentials are used.
-            return new AmazonDynamoDBClient(
-                new BasicAWSCredentials(LocalDummyAccessKeyId, LocalDummySecretAccessKey),
-                localConfig);
         }
 
-        AmazonDynamoDBConfig awsConfig = new()
+        return new AmazonDynamoDBConfig
         {
             RegionEndpoint = RegionEndpoint.GetBySystemName(region)
         };
+    }
 
-        return new AmazonDynamoDBClient(awsConfig);
+    public static IAmazonDynamoDB Create(IOptions<DynamoDbOptions> optionsAccessor)
+    {
+        DynamoDbOptions options = optionsAccessor.Value;
+        AmazonDynamoDBConfig config = CreateClientConfig(options);
+
+        if (!string.IsNullOrWhiteSpace(options.ServiceUrl))
+        {
+            // DynamoDB Local requires valid-format dummy credentials only; no real AWS credentials are used.
+            return new AmazonDynamoDBClient(
+                new BasicAWSCredentials(LocalDummyAccessKeyId, LocalDummySecretAccessKey),
+                config);
+        }
+
+        return new AmazonDynamoDBClient(config);
     }
 }

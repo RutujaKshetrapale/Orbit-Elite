@@ -111,7 +111,7 @@ public sealed class DynamoDbAuditRepository(
         };
 
         QueryResponse response = await dynamoDb.QueryAsync(request, cancellationToken);
-        List<AuditEvent> items = response.Items.Select(MapToDomain).ToList();
+        List<AuditEvent> items = (response.Items ?? []).Select(MapToDomain).ToList();
         return new PagedAuditResult(items, EncodeCursor(response.LastEvaluatedKey), limit);
     }
 
@@ -136,7 +136,7 @@ public sealed class DynamoDbAuditRepository(
         };
 
         QueryResponse response = await dynamoDb.QueryAsync(request, cancellationToken);
-        List<AuditEvent> items = response.Items.Select(MapToDomain).ToList();
+        List<AuditEvent> items = (response.Items ?? []).Select(MapToDomain).ToList();
         return new PagedAuditResult(items, EncodeCursor(response.LastEvaluatedKey), limit);
     }
 
