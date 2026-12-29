@@ -26,16 +26,20 @@ public sealed class GrpcAuditClient(
         try
         {
             DateTime deadline = DateTime.UtcNow.AddSeconds(Math.Max(1, optionsAccessor.Value.DeadlineSeconds));
-            Metadata headers = new()
+            Metadata headers = new();
+            string resolvedBodyCorrelationId = string.Empty;
+
+            if (CorrelationIdHeaders.TryNormalize(request.CorrelationId, out string? normalizedCorrelationId))
             {
-                { CorrelationIdHeaders.MetadataKey, request.CorrelationId }
-            };
+                headers.Add(CorrelationIdHeaders.MetadataKey, normalizedCorrelationId);
+                resolvedBodyCorrelationId = normalizedCorrelationId;
+            }
 
             RecordAuditEventResponse response = await client.RecordAuditEventAsync(
                 new RecordAuditEventRequest
                 {
                     EventId = request.EventId,
-                    CorrelationId = request.CorrelationId,
+                    CorrelationId = resolvedBodyCorrelationId,
                     ActorType = request.ActorType,
                     ActorId = request.ActorId,
                     ActorRole = request.ActorRole ?? string.Empty,
@@ -67,7 +71,7 @@ public sealed class GrpcAuditClient(
         {
             throw;
         }
-        catch (RpcException ex) when (ex.StatusCode == StatusCode.Cancelled && cancellationToken.IsCancellationRequested)
+        catch (RpcException ex) when (cancellationToken.IsCancellationRequested)
         {
             throw new OperationCanceledException("AuditService gRPC call cancelled by caller.", ex, cancellationToken);
         }

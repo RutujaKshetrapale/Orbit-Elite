@@ -13,9 +13,21 @@ public sealed class CorrelationIdClientInterceptor(ICorrelationIdAccessor access
         AsyncUnaryCallContinuation<TRequest, TResponse> continuation)
     {
         Metadata headers = context.Options.Headers ?? new Metadata();
-        if (headers.Get(CorrelationIdHeaders.MetadataKey) is null)
+        Metadata.Entry? existing = headers.Get(CorrelationIdHeaders.MetadataKey);
+
+        if (existing is null || !CorrelationIdHeaders.TryNormalize(existing.Value, out _))
         {
-            headers.Add(CorrelationIdHeaders.MetadataKey, accessor.CorrelationId);
+            for (int i = headers.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(headers[i].Key, CorrelationIdHeaders.MetadataKey, StringComparison.OrdinalIgnoreCase))
+                {
+                    headers.RemoveAt(i);
+                }
+            }
+
+            headers.Add(
+                CorrelationIdHeaders.MetadataKey,
+                CorrelationIdHeaders.ResolveOrCreate(accessor.CorrelationId));
         }
 
         CallOptions newOptions = context.Options.WithHeaders(headers);

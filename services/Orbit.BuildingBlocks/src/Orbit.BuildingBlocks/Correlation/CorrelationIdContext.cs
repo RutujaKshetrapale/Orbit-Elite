@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Text.RegularExpressions;
 
 namespace Orbit.BuildingBlocks.Correlation;
@@ -12,15 +13,26 @@ public static partial class CorrelationIdHeaders
     [GeneratedRegex("^[A-Za-z0-9._-]{8,64}$", RegexOptions.Compiled)]
     private static partial Regex ValidCorrelationPattern();
 
-    public static string ResolveOrCreate(string? candidate)
+    public static bool TryNormalize(string? candidate, [NotNullWhen(true)] out string? normalized)
     {
-        if (!string.IsNullOrWhiteSpace(candidate) && ValidCorrelationPattern().IsMatch(candidate.Trim()))
+        if (!string.IsNullOrWhiteSpace(candidate))
         {
-            return candidate.Trim();
+            string trimmed = candidate.Trim();
+            if (ValidCorrelationPattern().IsMatch(trimmed))
+            {
+                normalized = trimmed;
+                return true;
+            }
         }
 
-        return Guid.NewGuid().ToString("D");
+        normalized = null;
+        return false;
     }
+
+    public static string ResolveOrCreate(string? candidate)
+        => TryNormalize(candidate, out string? normalized)
+            ? normalized
+            : Guid.NewGuid().ToString("D");
 }
 
 public interface ICorrelationIdAccessor

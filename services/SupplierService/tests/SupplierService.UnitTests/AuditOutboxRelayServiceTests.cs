@@ -72,7 +72,8 @@ public sealed class AuditOutboxRelayServiceTests
                     .Where(item =>
                         (item.NextAttemptAtUtc is null || item.NextAttemptAtUtc.Value <= now) &&
                         (item.LeaseUntilUtc is null || item.LeaseUntilUtc.Value <= now))
-                    .OrderBy(item => item.OutboxSk, StringComparer.Ordinal)
+                    .OrderBy(item => item.CreatedAtUtc)
+                    .ThenBy(item => item.OutboxSk, StringComparer.Ordinal)
                     .Take(maxItems)
                     .ToList();
 
@@ -451,10 +452,10 @@ public sealed class AuditOutboxRelayServiceTests
         ThreadSafeInMemoryOutboxRepository repo = new();
 
         // Older poison item + older item currently in backoff + newer healthy items beyond BatchSize=2
-        repo.SeedPending(CreateItem("evt_1_poison", t0));
+        repo.SeedPending(CreateItem("evt_1_poison", t0, nextAttempt: t0));
         repo.SeedPending(CreateItem("evt_2_backoff", t0.AddSeconds(1), nextAttempt: t0.AddSeconds(30)));
-        repo.SeedPending(CreateItem("evt_3_ready", t0.AddSeconds(2)));
-        repo.SeedPending(CreateItem("evt_4_ready", t0.AddSeconds(3)));
+        repo.SeedPending(CreateItem("evt_3_ready", t0.AddSeconds(2), nextAttempt: t0));
+        repo.SeedPending(CreateItem("evt_4_ready", t0.AddSeconds(3), nextAttempt: t0));
 
         List<string> delivered = [];
         ScriptedAuditClient client = new((req, _) =>
@@ -537,7 +538,7 @@ public sealed class AuditOutboxRelayServiceTests
 
         for (int i = 1; i <= 6; i++)
         {
-            repo.SeedPending(CreateItem($"evt_conc_{i}", start.AddMilliseconds(i)));
+            repo.SeedPending(CreateItem($"evt_conc_{i}", start.AddMilliseconds(i), nextAttempt: start));
         }
 
         object deliveredLock = new();
@@ -565,5 +566,76 @@ public sealed class AuditOutboxRelayServiceTests
         Assert.Equal(6, delivered.Count);
         Assert.Equal(6, delivered.Distinct(StringComparer.Ordinal).Count());
         Assert.Equal(0, repo.ActiveCount);
+    }
+
+    [Fact]
+    public async Task FlushPendingAsync_ShouldAllowOnlyOneClaimWinner_WhenWorkersInspectSamePendingSnapshot()
+    {
+        DateTimeOffset start = new(2026, 12, 29, 12, 0, 0, TimeSpan.Zero);
+        ManualTimeProvider clock = new(start);
+        ThreadSafeInMemoryOutboxRepository inner = new();
+        inner.SeedPending(CreateItem("evt_race_1", start, nextAttempt: start));
+
+        BarrierSnapshotRepository barrierRepo = new(inner, expectedReaders: 2);
+        int rpcCount = 0;
+        ScriptedAuditClient client = new((req, _) =>
+        {
+            Interlocked.Increment(ref rpcCount);
+            return Task.FromResult(new AuditDispatchResult(true, req.EventId));
+        });
+
+        AuditOutboxRelayService workerA = BuildRelay(barrierRepo, client, clock);
+        AuditOutboxRelayService workerB = BuildRelay(barrierRepo, client, clock);
+
+        OutboxFlushSummary[] summaries = await Task.WhenAll(
+            workerA.FlushPendingAsync(CancellationToken.None),
+            workerB.FlushPendingAsync(CancellationToken.None));
+
+        Assert.Equal(1, rpcCount);
+        Assert.Equal(1, summaries.Sum(s => s.DeliveredCount));
+        Assert.Equal(1, summaries.Sum(s => s.SkippedCount));
+        Assert.Equal(0, inner.ActiveCount);
+    }
+
+    private sealed class BarrierSnapshotRepository(ISupplierRepository inner, int expectedReaders) : ISupplierRepository
+    {
+        private readonly TaskCompletionSource _bothRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _readers;
+
+        public Task<CreateSupplierPersistenceResult> CreateAsync(Supplier supplier, AuditOutboxItem outboxItem, string? idempotencyKey, CancellationToken cancellationToken)
+            => inner.CreateAsync(supplier, outboxItem, idempotencyKey, cancellationToken);
+
+        public Task<Supplier?> GetByIdAsync(string supplierId, CancellationToken cancellationToken)
+            => inner.GetByIdAsync(supplierId, cancellationToken);
+
+        public Task<PagedSuppliersResult> ListAsync(string? status, int limit, string? cursor, CancellationToken cancellationToken)
+            => inner.ListAsync(status, limit, cursor, cancellationToken);
+
+        public async Task<IReadOnlyList<AuditOutboxItem>> GetPendingAuditOutboxAsync(int maxItems, DateTimeOffset asOfUtc, CancellationToken cancellationToken)
+        {
+            IReadOnlyList<AuditOutboxItem> snapshot = await inner.GetPendingAuditOutboxAsync(maxItems, asOfUtc, cancellationToken);
+            if (Interlocked.Increment(ref _readers) >= expectedReaders)
+            {
+                _bothRead.TrySetResult();
+            }
+
+            await _bothRead.Task.WaitAsync(cancellationToken);
+            return snapshot;
+        }
+
+        public Task<AuditOutboxItem?> TryClaimAuditOutboxAsync(AuditOutboxItem item, string workerId, DateTimeOffset leaseUntilUtc, DateTimeOffset nowUtc, CancellationToken cancellationToken)
+            => inner.TryClaimAuditOutboxAsync(item, workerId, leaseUntilUtc, nowUtc, cancellationToken);
+
+        public Task DeleteAuditOutboxAsync(AuditOutboxItem item, CancellationToken cancellationToken)
+            => inner.DeleteAuditOutboxAsync(item, cancellationToken);
+
+        public Task RescheduleAuditOutboxAsync(AuditOutboxItem item, int newRetryCount, DateTimeOffset nextAttemptAtUtc, DateTimeOffset lastAttemptAtUtc, string lastError, CancellationToken cancellationToken)
+            => inner.RescheduleAuditOutboxAsync(item, newRetryCount, nextAttemptAtUtc, lastAttemptAtUtc, lastError, cancellationToken);
+
+        public Task MoveToDeadLetterAsync(AuditOutboxItem item, int finalRetryCount, AuditOutboxFailureKind failureKind, DateTimeOffset failedAtUtc, string lastError, CancellationToken cancellationToken)
+            => inner.MoveToDeadLetterAsync(item, finalRetryCount, failureKind, failedAtUtc, lastError, cancellationToken);
+
+        public Task<IReadOnlyList<AuditOutboxItem>> GetDeadLetterAuditOutboxAsync(int maxItems, CancellationToken cancellationToken)
+            => inner.GetDeadLetterAuditOutboxAsync(maxItems, cancellationToken);
     }
 }

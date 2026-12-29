@@ -16,9 +16,9 @@ public sealed class AuditGrpcService(
         RecordAuditEventRequest request,
         ServerCallContext context)
     {
-        string correlationId = string.IsNullOrWhiteSpace(request.CorrelationId)
-            ? correlationIdAccessor.CorrelationId
-            : request.CorrelationId;
+        string correlationId = CorrelationIdHeaders.TryNormalize(request.CorrelationId, out string? normalizedCorrelationId)
+            ? normalizedCorrelationId
+            : correlationIdAccessor.CorrelationId;
 
         DateTimeOffset? timestampUtc = null;
         if (!string.IsNullOrWhiteSpace(request.TimestampUtc)
@@ -57,6 +57,18 @@ public sealed class AuditGrpcService(
         catch (OrbitValidationException ex)
         {
             throw new RpcException(new Status(StatusCode.InvalidArgument, ex.Message));
+        }
+        catch (OperationCanceledException ex) when (context.CancellationToken.IsCancellationRequested)
+        {
+            bool deadlineReached = context.Deadline != DateTime.MaxValue
+                && DateTime.UtcNow >= context.Deadline.AddMilliseconds(-200);
+
+            StatusCode statusCode = deadlineReached ? StatusCode.DeadlineExceeded : StatusCode.Cancelled;
+            string detail = deadlineReached
+                ? "AuditService gRPC deadline exceeded."
+                : "AuditService gRPC call was cancelled.";
+
+            throw new RpcException(new Status(statusCode, detail), ex.Message);
         }
     }
 }

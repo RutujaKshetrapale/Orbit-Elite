@@ -61,22 +61,45 @@ public sealed class GrpcAuditTransportIntegrationTests
         Assert.Equal(AuditEvent.ComputeSha256Hex(request.PayloadJson), persisted.PayloadHash);
     }
 
-    [Fact]
-    public async Task RecordAuditEventAsync_ShouldPropagateCorrelationIdViaGrpcMetadataInterceptor()
+    [Theory]
+    [InlineData("", "corr-grpc-metadata-99")]
+    [InlineData("   ", "corr-grpc-whitespace-01")]
+    [InlineData("bad corr!", "corr-grpc-invalid-fallback")]
+    public async Task RecordAuditEventAsync_ShouldInjectAccessorCorrelationId_WhenRequestCorrelationIdMissingOrInvalid(
+        string requestCorrelationId,
+        string expectedAccessorCorrelationId)
     {
         ScriptedAuditRepository repo = new();
         using InProcessAuditGrpcHost host = new(repo);
         CorrelationIdAccessor accessor = new();
         using InProcessAuditGrpcHost.GrpcClientSession session = host.CreateGrpcAuditClient(correlationAccessor: accessor);
 
-        using IDisposable scope = CorrelationIdAccessor.Push("corr-grpc-metadata-99");
-        AuditDispatchRequest requestWithoutBodyCorrelation = BuildRequest("evt_grpc_corr_1", correlationId: "");
+        using IDisposable scope = CorrelationIdAccessor.Push(expectedAccessorCorrelationId);
+        AuditDispatchRequest request = BuildRequest("evt_grpc_corr_1", correlationId: requestCorrelationId);
 
-        AuditDispatchResult result = await session.Client.RecordAuditEventAsync(requestWithoutBodyCorrelation, CancellationToken.None);
+        AuditDispatchResult result = await session.Client.RecordAuditEventAsync(request, CancellationToken.None);
 
         Assert.True(result.Recorded);
         AuditEvent persisted = Assert.Single(repo.Events);
-        Assert.Equal("corr-grpc-metadata-99", persisted.CorrelationId);
+        Assert.Equal(expectedAccessorCorrelationId, persisted.CorrelationId);
+    }
+
+    [Fact]
+    public async Task RecordAuditEventAsync_ShouldPreserveValidRequestCorrelationIdOverAccessorCorrelationId()
+    {
+        ScriptedAuditRepository repo = new();
+        using InProcessAuditGrpcHost host = new(repo);
+        CorrelationIdAccessor accessor = new();
+        using InProcessAuditGrpcHost.GrpcClientSession session = host.CreateGrpcAuditClient(correlationAccessor: accessor);
+
+        using IDisposable scope = CorrelationIdAccessor.Push("corr-accessor-secondary");
+        AuditDispatchRequest request = BuildRequest("evt_grpc_corr_valid_1", correlationId: "corr-request-primary-01");
+
+        AuditDispatchResult result = await session.Client.RecordAuditEventAsync(request, CancellationToken.None);
+
+        Assert.True(result.Recorded);
+        AuditEvent persisted = Assert.Single(repo.Events);
+        Assert.Equal("corr-request-primary-01", persisted.CorrelationId);
     }
 
     [Fact]
@@ -133,7 +156,7 @@ public sealed class GrpcAuditTransportIntegrationTests
     }
 
     [Fact]
-    public async Task RecordAuditEventAsync_ShouldHandleDeadlineExceededAndCallerCancellationOverRealGrpc()
+    public async Task RecordAuditEventAsync_ShouldClassifyDeadlineExceededAsTransient_WhenDeadlineExpiresOverRealGrpc()
     {
         ScriptedAuditRepository repo = new()
         {
@@ -155,11 +178,48 @@ public sealed class GrpcAuditTransportIntegrationTests
         Assert.False(timedOut.Recorded);
         Assert.Equal(AuditFailureKind.Transient, timedOut.FailureKind);
         Assert.Contains("DeadlineExceeded", timedOut.FailureReason);
+    }
+
+    [Fact]
+    public async Task RecordAuditEventAsync_ShouldThrowOperationCanceled_WhenCallerTokenAlreadyCancelled()
+    {
+        ScriptedAuditRepository repo = new();
+        using InProcessAuditGrpcHost host = new(repo);
+        using InProcessAuditGrpcHost.GrpcClientSession session = host.CreateGrpcAuditClient();
 
         using CancellationTokenSource cts = new();
         cts.Cancel();
 
         await Assert.ThrowsAsync<OperationCanceledException>(() =>
             session.Client.RecordAuditEventAsync(BuildRequest("evt_grpc_cancel_1"), cts.Token));
+    }
+
+    [Fact]
+    public async Task RecordAuditEventAsync_ShouldThrowOperationCanceled_WhenCallerCancelsInFlight()
+    {
+        TaskCompletionSource handlerStarted = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        ScriptedAuditRepository repo = new()
+        {
+            OnAppend = async (evt, ct) =>
+            {
+                handlerStarted.TrySetResult();
+                await Task.Delay(TimeSpan.FromSeconds(5), ct);
+                return new AuditAppendResult(evt, AlreadyExisted: false);
+            }
+        };
+
+        using InProcessAuditGrpcHost host = new(repo);
+        using InProcessAuditGrpcHost.GrpcClientSession session = host.CreateGrpcAuditClient(
+            new AuditServiceOptions { DeadlineSeconds = 10 });
+
+        using CancellationTokenSource cts = new();
+        Task<AuditDispatchResult> callTask = session.Client.RecordAuditEventAsync(
+            BuildRequest("evt_grpc_cancel_inflight_1"),
+            cts.Token);
+
+        await handlerStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        cts.Cancel();
+
+        await Assert.ThrowsAsync<OperationCanceledException>(() => callTask);
     }
 }
