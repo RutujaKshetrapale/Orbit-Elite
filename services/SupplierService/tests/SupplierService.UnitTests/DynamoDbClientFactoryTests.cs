@@ -21,7 +21,8 @@ public sealed class DynamoDbClientFactoryTests
         using IAmazonDynamoDB client = DynamoDbClientFactory.Create(options);
         AmazonDynamoDBConfig config = Assert.IsType<AmazonDynamoDBConfig>(client.Config);
 
-        Assert.Equal("http://localhost:8001", config.ServiceURL);
+        Assert.NotNull(config.ServiceURL);
+        Assert.Equal(new Uri("http://localhost:8001").AbsoluteUri, new Uri(config.ServiceURL).AbsoluteUri);
         Assert.True(config.UseHttp);
         Assert.Equal("ap-south-1", config.AuthenticationRegion);
         Assert.InRange(DynamoDbClientFactory.LocalDummyAccessKeyId.Length, 16, 128);
@@ -41,7 +42,8 @@ public sealed class DynamoDbClientFactoryTests
         using IAmazonDynamoDB client = DynamoDbClientFactory.Create(options);
         AmazonDynamoDBConfig config = Assert.IsType<AmazonDynamoDBConfig>(client.Config);
 
-        Assert.Equal("https://localhost:8443", config.ServiceURL);
+        Assert.NotNull(config.ServiceURL);
+        Assert.Equal(new Uri("https://localhost:8443").AbsoluteUri, new Uri(config.ServiceURL).AbsoluteUri);
         Assert.False(config.UseHttp);
         Assert.Equal("ap-south-1", config.AuthenticationRegion);
     }

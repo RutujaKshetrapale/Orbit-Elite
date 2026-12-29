@@ -351,7 +351,7 @@ public sealed class OutboxEndToEndIntegrationTests
         await audScope.InitializeAsync();
 
         DateTimeOffset start = new(2026, 12, 29, 15, 45, 0, TimeSpan.Zero);
-        ManualTimeProvider clock = new(start);
+        ManualTimeProvider clock = new(start.AddSeconds(1));
 
         using InProcessAuditGrpcHost auditHost = new(audScope.TableName);
         using InProcessAuditGrpcHost.GrpcClientSession grpcSession = auditHost.CreateGrpcAuditClient();
@@ -382,6 +382,9 @@ public sealed class OutboxEndToEndIntegrationTests
                 null,
                 CancellationToken.None);
         }
+
+        IReadOnlyList<AuditOutboxItem> initialPending = await supScope.Repository.GetPendingAuditOutboxAsync(10, clock.GetUtcNow(), CancellationToken.None);
+        Assert.Equal(4, initialPending.Count);
 
         AuditOutboxRelayService worker1 = BuildRelay(supScope.Repository, grpcSession.Client, clock, new AuditOutboxOptions { BatchSize = 10 });
         AuditOutboxRelayService worker2 = BuildRelay(supScope.Repository, grpcSession.Client, clock, new AuditOutboxOptions { BatchSize = 10 });
