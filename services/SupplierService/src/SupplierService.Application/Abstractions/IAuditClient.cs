@@ -1,5 +1,12 @@
 namespace SupplierService.Application.Abstractions;
 
+public enum AuditFailureKind
+{
+    None = 0,
+    Transient = 1,
+    Permanent = 2
+}
+
 public sealed record AuditDispatchRequest(
     string EventId,
     string CorrelationId,
@@ -18,7 +25,8 @@ public sealed record AuditDispatchRequest(
 public sealed record AuditDispatchResult(
     bool Recorded,
     string EventId,
-    string? FailureReason = null);
+    string? FailureReason = null,
+    AuditFailureKind FailureKind = AuditFailureKind.None);
 
 public interface IAuditClient
 {

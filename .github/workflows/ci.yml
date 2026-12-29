@@ -31,8 +31,52 @@ jobs:
       - name: Build solution
         run: dotnet build Orbit.sln --configuration Release --no-restore
 
-      - name: Run xUnit tests
-        run: dotnet test Orbit.sln --configuration Release --no-build --verbosity normal
+      - name: Run unit, API, and in-process gRPC tests
+        run: dotnet test Orbit.sln --configuration Release --no-build --filter "Category!=DynamoDbLocal" --verbosity normal
+
+  dotnet-integration:
+    name: .NET 10 DynamoDB Local & Outbox Integration Tests
+    runs-on: ubuntu-latest
+    services:
+      dynamodb-local:
+        image: amazon/dynamodb-local:latest
+        ports:
+          - 8001:8000
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup .NET 10 LTS SDK
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Restore dependencies
+        run: dotnet restore Orbit.sln
+
+      - name: Build solution
+        run: dotnet build Orbit.sln --configuration Release --no-restore
+
+      - name: Wait for DynamoDB Local
+        run: |
+          for i in $(seq 1 30); do
+            if curl -s -o /dev/null http://localhost:8001; then
+              echo "DynamoDB Local is ready"
+              exit 0
+            fi
+            echo "Waiting for DynamoDB Local ($i/30)..."
+            sleep 1
+          done
+          echo "DynamoDB Local failed to become healthy" >&2
+          exit 1
+
+      - name: Run DynamoDB Local & Outbox integration tests
+        env:
+          ORBIT_DYNAMODB_URL: http://localhost:8001
+          DynamoDb__ServiceUrl: http://localhost:8001
+          DynamoDb__Region: ap-south-1
+          DynamoDb__AutoCreateTable: "true"
+        run: dotnet test Orbit.sln --configuration Release --no-build --filter "Category=DynamoDbLocal" --verbosity normal
 
   frontend:
     name: Frontend Typecheck, Test & Build

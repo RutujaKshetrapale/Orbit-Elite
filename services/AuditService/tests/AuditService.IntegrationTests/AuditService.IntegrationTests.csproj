@@ -17,5 +17,6 @@
     <ProjectReference Include="..\..\src\AuditService.Api\AuditService.Api.csproj" />
     <ProjectReference Include="..\..\src\AuditService.Application\AuditService.Application.csproj" />
     <ProjectReference Include="..\..\src\AuditService.Domain\AuditService.Domain.csproj" />
+    <ProjectReference Include="..\..\src\AuditService.Infrastructure\AuditService.Infrastructure.csproj" />
   </ItemGroup>
 </Project>

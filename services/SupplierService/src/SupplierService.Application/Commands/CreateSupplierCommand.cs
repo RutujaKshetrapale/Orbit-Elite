@@ -2,12 +2,26 @@ using System.Text.Json;
 using FluentValidation;
 using FluentValidation.Results;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Orbit.BuildingBlocks.Correlation;
 using Orbit.BuildingBlocks.Errors;
 using SupplierService.Application.Abstractions;
 using SupplierService.Domain.Entities;
 
 namespace SupplierService.Application.Commands;
+
+public sealed class AuditOutboxOptions
+{
+    public const string SectionName = "AuditOutbox";
+
+    public int PollIntervalSeconds { get; set; } = 5;
+    public int BatchSize { get; set; } = 10;
+    public int MaxRetryAttempts { get; set; } = 5;
+    public int BaseBackoffSeconds { get; set; } = 5;
+    public int MaxBackoffSeconds { get; set; } = 300;
+    public int LeaseDurationSeconds { get; set; } = 30;
+    public int InitialSyncGraceSeconds { get; set; } = 5;
+}
 
 public sealed record CreateSupplierCommand(
     string LegalName,
@@ -62,6 +76,8 @@ public sealed class CreateSupplierHandler(
     IAuditClient auditClient,
     ICorrelationIdAccessor correlationIdAccessor,
     IValidator<CreateSupplierCommand> validator,
+    IOptions<AuditOutboxOptions> outboxOptionsAccessor,
+    TimeProvider timeProvider,
     ILogger<CreateSupplierHandler> logger)
 {
     public async Task<CreateSupplierOutcome> HandleAsync(
@@ -77,16 +93,53 @@ public sealed class CreateSupplierHandler(
             throw new OrbitValidationException("Supplier validation failed.", details);
         }
 
+        DateTimeOffset now = timeProvider.GetUtcNow().ToUniversalTime();
+        AuditOutboxOptions outboxOptions = outboxOptionsAccessor.Value;
+
         RiskTier riskTier = Enum.Parse<RiskTier>(command.RiskTier, ignoreCase: true);
         Supplier candidate = Supplier.Create(
             command.LegalName,
             command.CountryCode,
             command.TaxId,
             command.RegistrationNumber,
-            riskTier);
+            riskTier,
+            now);
 
+        string correlationId = correlationIdAccessor.CorrelationId;
+        string eventId = Guid.NewGuid().ToString("N");
+        string resolvedActorId = string.IsNullOrWhiteSpace(command.ActorId) ? "local-analyst" : command.ActorId.Trim();
+
+        // Exclude sensitive fields such as tax_id from audit payload snapshots.
+        string payloadJson = JsonSerializer.Serialize(new
+        {
+            supplier_id = candidate.SupplierId,
+            legal_name = candidate.LegalName,
+            country_code = candidate.CountryCode,
+            risk_tier = candidate.RiskTier.ToString(),
+            onboarding_status = candidate.OnboardingStatus.ToString()
+        });
+
+        AuditOutboxItem outboxItem = AuditOutboxItem.CreatePending(
+            eventId: eventId,
+            correlationId: correlationId,
+            actorType: "USER",
+            actorId: resolvedActorId,
+            actorRole: "PROCUREMENT_ANALYST",
+            sourceService: "SupplierService",
+            action: "SUPPLIER_CREATED",
+            resourceType: "SUPPLIER",
+            resourceId: candidate.SupplierId,
+            previousState: null,
+            newState: candidate.OnboardingStatus.ToString(),
+            payloadJson: payloadJson,
+            createdAtUtc: now,
+            nextAttemptAtUtc: now.AddSeconds(Math.Max(0, outboxOptions.InitialSyncGraceSeconds)));
+
+        // Persist Supplier, optional IdempotencyKey, and AuditOutboxItem atomically.
+        // If persistence fails, no supplier is created and the client receives 503.
         CreateSupplierPersistenceResult persisted = await repository.CreateAsync(
             candidate,
+            outboxItem,
             string.IsNullOrWhiteSpace(command.IdempotencyKey) ? null : command.IdempotencyKey.Trim(),
             cancellationToken);
 
@@ -100,41 +153,28 @@ public sealed class CreateSupplierHandler(
                 persisted.Supplier,
                 Created: false,
                 AuditStatus: "IDEMPOTENT_REPLAY",
-                AuditEventId: null);
+                AuditEventId: persisted.AuditEventId);
         }
-
-        string correlationId = correlationIdAccessor.CorrelationId;
-        string eventId = Guid.NewGuid().ToString("N");
-        DateTimeOffset now = DateTimeOffset.UtcNow;
-
-        // Exclude sensitive fields such as tax_id from audit payload snapshots.
-        string payloadJson = JsonSerializer.Serialize(new
-        {
-            supplier_id = persisted.Supplier.SupplierId,
-            legal_name = persisted.Supplier.LegalName,
-            country_code = persisted.Supplier.CountryCode,
-            risk_tier = persisted.Supplier.RiskTier.ToString(),
-            onboarding_status = persisted.Supplier.OnboardingStatus.ToString()
-        });
 
         AuditDispatchRequest auditRequest = new(
             eventId,
             correlationId,
-            ActorType: "USER",
-            ActorId: string.IsNullOrWhiteSpace(command.ActorId) ? "local-analyst" : command.ActorId,
-            ActorRole: "PROCUREMENT_ANALYST",
-            SourceService: "SupplierService",
-            Action: "SUPPLIER_CREATED",
-            ResourceType: "SUPPLIER",
-            ResourceId: persisted.Supplier.SupplierId,
-            PreviousState: null,
-            NewState: persisted.Supplier.OnboardingStatus.ToString(),
-            PayloadJson: payloadJson,
-            TimestampUtc: now);
+            outboxItem.ActorType,
+            outboxItem.ActorId,
+            outboxItem.ActorRole,
+            outboxItem.SourceService,
+            outboxItem.Action,
+            outboxItem.ResourceType,
+            outboxItem.ResourceId,
+            outboxItem.PreviousState,
+            outboxItem.NewState,
+            outboxItem.PayloadJson,
+            now);
 
         AuditDispatchResult auditResult = await auditClient.RecordAuditEventAsync(auditRequest, cancellationToken);
         if (auditResult.Recorded)
         {
+            await TryDeleteOutboxAfterSyncAsync(outboxItem, cancellationToken);
             return new CreateSupplierOutcome(
                 persisted.Supplier,
                 Created: true,
@@ -142,49 +182,103 @@ public sealed class CreateSupplierHandler(
                 AuditEventId: auditResult.EventId);
         }
 
-        logger.LogWarning(
-            "Synchronous audit recording failed for Supplier {SupplierId} ({Reason}); queueing durable outbox retry",
-            persisted.Supplier.SupplierId,
-            auditResult.FailureReason ?? "Unknown");
-
-        AuditOutboxItem outboxItem = new(
-            OutboxSk: $"{now:O}#{eventId}",
-            EventId: eventId,
-            CorrelationId: correlationId,
-            ActorType: auditRequest.ActorType,
-            ActorId: auditRequest.ActorId,
-            ActorRole: auditRequest.ActorRole,
-            SourceService: auditRequest.SourceService,
-            Action: auditRequest.Action,
-            ResourceType: auditRequest.ResourceType,
-            ResourceId: auditRequest.ResourceId,
-            PreviousState: auditRequest.PreviousState,
-            NewState: auditRequest.NewState,
-            PayloadJson: auditRequest.PayloadJson,
-            CreatedAtUtc: now,
-            RetryCount: 0);
-
-        try
+        if (auditResult.FailureKind == AuditFailureKind.Permanent)
         {
-            await repository.EnqueueAuditOutboxAsync(outboxItem, cancellationToken);
+            string failureReason = auditResult.FailureReason ?? "Permanent gRPC rejection";
+            logger.LogError(
+                "Permanent audit rejection for Supplier {SupplierId} EventId {EventId}: {Reason}; moving outbox item to dead letter",
+                persisted.Supplier.SupplierId,
+                eventId,
+                failureReason);
+
+            await TryMoveToDeadLetterAsync(outboxItem, failureReason, now, cancellationToken);
             return new CreateSupplierOutcome(
                 persisted.Supplier,
                 Created: true,
-                AuditStatus: "PENDING_RETRY",
+                AuditStatus: "DEAD_LETTER",
                 AuditEventId: eventId);
         }
-        catch (Exception ex)
-        {
-            logger.LogError(
-                ex,
-                "Failed to persist audit outbox item for Supplier {SupplierId}",
-                persisted.Supplier.SupplierId);
 
-            return new CreateSupplierOutcome(
-                persisted.Supplier,
-                Created: true,
-                AuditStatus: "FAILED_TO_QUEUE",
-                AuditEventId: eventId);
+        string transientReason = auditResult.FailureReason ?? "Transient audit failure";
+        logger.LogWarning(
+            "Synchronous audit recording failed transiently for Supplier {SupplierId} ({Reason}); leaving durable outbox item {EventId} for bounded retry",
+            persisted.Supplier.SupplierId,
+            transientReason,
+            eventId);
+
+        await TryScheduleInitialRetryAsync(outboxItem, transientReason, outboxOptions, now, cancellationToken);
+        return new CreateSupplierOutcome(
+            persisted.Supplier,
+            Created: true,
+            AuditStatus: "PENDING_RETRY",
+            AuditEventId: eventId);
+    }
+
+    private async Task TryDeleteOutboxAfterSyncAsync(AuditOutboxItem outboxItem, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await repository.DeleteAuditOutboxAsync(outboxItem, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(
+                ex,
+                "AuditEvent {EventId} was recorded synchronously but deleting outbox item {OutboxSk} failed; relay will idempotently clean up",
+                outboxItem.EventId,
+                outboxItem.OutboxSk);
+        }
+    }
+
+    private async Task TryScheduleInitialRetryAsync(
+        AuditOutboxItem outboxItem,
+        string reason,
+        AuditOutboxOptions options,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            DateTimeOffset nextAttempt = now.AddSeconds(Math.Max(1, options.BaseBackoffSeconds));
+            await repository.RescheduleAuditOutboxAsync(
+                outboxItem,
+                newRetryCount: 0,
+                nextAttemptAtUtc: nextAttempt,
+                lastAttemptAtUtc: now,
+                lastError: reason,
+                cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(
+                ex,
+                "Unable to update initial retry metadata for durable outbox item {EventId}; relay will still process it",
+                outboxItem.EventId);
+        }
+    }
+
+    private async Task TryMoveToDeadLetterAsync(
+        AuditOutboxItem outboxItem,
+        string reason,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await repository.MoveToDeadLetterAsync(
+                outboxItem,
+                finalRetryCount: 0,
+                AuditOutboxFailureKind.PERMANENT,
+                now,
+                reason,
+                cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(
+                ex,
+                "Unable to immediately move permanently rejected outbox item {EventId} to dead letter; relay will isolate it",
+                outboxItem.EventId);
         }
     }
 }

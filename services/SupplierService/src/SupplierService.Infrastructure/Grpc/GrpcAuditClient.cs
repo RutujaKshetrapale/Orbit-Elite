@@ -2,6 +2,7 @@ using System.Globalization;
 using Grpc.Core;
 using Microsoft.Extensions.Logging;
 using Orbit.BuildingBlocks.Contracts.Audit.V1;
+using Orbit.BuildingBlocks.Correlation;
 using SupplierService.Application.Abstractions;
 
 namespace SupplierService.Infrastructure.Grpc;
@@ -27,7 +28,7 @@ public sealed class GrpcAuditClient(
             DateTime deadline = DateTime.UtcNow.AddSeconds(Math.Max(1, optionsAccessor.Value.DeadlineSeconds));
             Metadata headers = new()
             {
-                { Orbit.BuildingBlocks.Correlation.CorrelationIdHeaders.MetadataKey, request.CorrelationId }
+                { CorrelationIdHeaders.MetadataKey, request.CorrelationId }
             };
 
             RecordAuditEventResponse response = await client.RecordAuditEventAsync(
@@ -45,32 +46,64 @@ public sealed class GrpcAuditClient(
                     PreviousState = request.PreviousState ?? string.Empty,
                     NewState = request.NewState ?? string.Empty,
                     PayloadJson = request.PayloadJson,
-                    TimestampUtc = request.TimestampUtc.ToString("O", CultureInfo.InvariantCulture)
+                    TimestampUtc = request.TimestampUtc.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)
                 },
                 headers: headers,
                 deadline: deadline,
                 cancellationToken: cancellationToken);
 
-            return new AuditDispatchResult(response.Accepted, response.EventId);
+            if (response.Accepted)
+            {
+                return new AuditDispatchResult(true, response.EventId);
+            }
+
+            return new AuditDispatchResult(
+                false,
+                request.EventId,
+                "AuditService did not accept event.",
+                AuditFailureKind.Transient);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.Cancelled && cancellationToken.IsCancellationRequested)
+        {
+            throw new OperationCanceledException("AuditService gRPC call cancelled by caller.", ex, cancellationToken);
         }
         catch (RpcException ex)
         {
+            AuditFailureKind failureKind = ClassifyStatusCode(ex.StatusCode);
             logger.LogWarning(
                 ex,
-                "AuditService gRPC call failed with status {StatusCode} for EventId {EventId}",
+                "AuditService gRPC call failed with status {StatusCode} ({FailureKind}) for EventId {EventId}",
                 ex.StatusCode,
+                failureKind,
                 request.EventId);
 
-            return new AuditDispatchResult(false, request.EventId, ex.StatusCode.ToString());
+            return new AuditDispatchResult(false, request.EventId, $"{ex.StatusCode}: {ex.Status.Detail}", failureKind);
         }
         catch (Exception ex)
         {
             logger.LogWarning(
                 ex,
-                "Unexpected error calling AuditService gRPC for EventId {EventId}",
+                "Unexpected transient error calling AuditService gRPC for EventId {EventId}",
                 request.EventId);
 
-            return new AuditDispatchResult(false, request.EventId, ex.GetType().Name);
+            return new AuditDispatchResult(false, request.EventId, ex.GetType().Name, AuditFailureKind.Transient);
         }
     }
+
+    public static AuditFailureKind ClassifyStatusCode(StatusCode statusCode) => statusCode switch
+    {
+        StatusCode.InvalidArgument
+            or StatusCode.FailedPrecondition
+            or StatusCode.OutOfRange
+            or StatusCode.PermissionDenied
+            or StatusCode.Unauthenticated
+            or StatusCode.Unimplemented
+            or StatusCode.NotFound
+            or StatusCode.AlreadyExists => AuditFailureKind.Permanent,
+        _ => AuditFailureKind.Transient
+    };
 }

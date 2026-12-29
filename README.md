@@ -145,11 +145,25 @@ Exposed local endpoints:
 ## Testing Instructions
 
 ### .NET Solution (Requires .NET 10 SDK)
+
+Run unit, API host, and in-process gRPC transport tests (no Docker/DynamoDB Local required):
 ```powershell
 dotnet restore Orbit.sln
 dotnet format Orbit.sln --verify-no-changes --no-restore
 dotnet build Orbit.sln --configuration Release --no-restore
-dotnet test Orbit.sln --configuration Release --no-build
+dotnet test Orbit.sln --configuration Release --no-build --filter "Category!=DynamoDbLocal"
+```
+
+Run DynamoDB Local & Outbox integration tests (requires Docker running `dynamodb-local` on port `8001`, zero AWS credentials required):
+```powershell
+docker-compose up -d dynamodb-local
+$env:ORBIT_DYNAMODB_URL = "http://localhost:8001"
+dotnet test Orbit.sln --configuration Release --no-build --filter "Category=DynamoDbLocal"
+```
+
+Run only real gRPC transport integration tests:
+```powershell
+dotnet test Orbit.sln --configuration Release --no-build --filter "Category=Grpc"
 ```
 
 ### Frontend

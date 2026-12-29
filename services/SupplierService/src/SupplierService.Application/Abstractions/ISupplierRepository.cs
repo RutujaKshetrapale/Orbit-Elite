@@ -4,7 +4,8 @@ namespace SupplierService.Application.Abstractions;
 
 public sealed record CreateSupplierPersistenceResult(
     Supplier Supplier,
-    bool CreatedFromIdempotency);
+    bool CreatedFromIdempotency,
+    string? AuditEventId = null);
 
 public sealed record PagedSuppliersResult(
     IReadOnlyList<Supplier> Items,
@@ -15,6 +16,7 @@ public interface ISupplierRepository
 {
     Task<CreateSupplierPersistenceResult> CreateAsync(
         Supplier supplier,
+        AuditOutboxItem outboxItem,
         string? idempotencyKey,
         CancellationToken cancellationToken);
 
@@ -26,11 +28,39 @@ public interface ISupplierRepository
         string? cursor,
         CancellationToken cancellationToken);
 
-    Task EnqueueAuditOutboxAsync(AuditOutboxItem item, CancellationToken cancellationToken);
-
     Task<IReadOnlyList<AuditOutboxItem>> GetPendingAuditOutboxAsync(
         int maxItems,
+        DateTimeOffset asOfUtc,
         CancellationToken cancellationToken);
 
-    Task DeleteAuditOutboxAsync(string outboxSk, CancellationToken cancellationToken);
+    Task<AuditOutboxItem?> TryClaimAuditOutboxAsync(
+        AuditOutboxItem item,
+        string workerId,
+        DateTimeOffset leaseUntilUtc,
+        DateTimeOffset nowUtc,
+        CancellationToken cancellationToken);
+
+    Task DeleteAuditOutboxAsync(
+        AuditOutboxItem item,
+        CancellationToken cancellationToken);
+
+    Task RescheduleAuditOutboxAsync(
+        AuditOutboxItem item,
+        int newRetryCount,
+        DateTimeOffset nextAttemptAtUtc,
+        DateTimeOffset lastAttemptAtUtc,
+        string lastError,
+        CancellationToken cancellationToken);
+
+    Task MoveToDeadLetterAsync(
+        AuditOutboxItem item,
+        int finalRetryCount,
+        AuditOutboxFailureKind failureKind,
+        DateTimeOffset failedAtUtc,
+        string lastError,
+        CancellationToken cancellationToken);
+
+    Task<IReadOnlyList<AuditOutboxItem>> GetDeadLetterAuditOutboxAsync(
+        int maxItems,
+        CancellationToken cancellationToken);
 }

@@ -15,5 +15,6 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\SupplierService.Domain\SupplierService.Domain.csproj" />
     <ProjectReference Include="..\..\src\SupplierService.Application\SupplierService.Application.csproj" />
+    <ProjectReference Include="..\..\src\SupplierService.Infrastructure\SupplierService.Infrastructure.csproj" />
   </ItemGroup>
 </Project>

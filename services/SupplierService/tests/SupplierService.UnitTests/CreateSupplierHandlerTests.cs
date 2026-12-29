@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
 using Orbit.BuildingBlocks.Correlation;
@@ -6,6 +7,7 @@ using Orbit.BuildingBlocks.Errors;
 using SupplierService.Application.Abstractions;
 using SupplierService.Application.Commands;
 using SupplierService.Domain.Entities;
+using SupplierService.UnitTests.TestDoubles;
 using Xunit;
 
 namespace SupplierService.UnitTests;
@@ -15,6 +17,8 @@ public sealed class CreateSupplierHandlerTests
     private readonly ISupplierRepository _repository = Substitute.For<ISupplierRepository>();
     private readonly IAuditClient _auditClient = Substitute.For<IAuditClient>();
     private readonly ICorrelationIdAccessor _correlation = Substitute.For<ICorrelationIdAccessor>();
+    private readonly ManualTimeProvider _timeProvider = new(new DateTimeOffset(2026, 12, 29, 12, 0, 0, TimeSpan.Zero));
+    private readonly IOptions<AuditOutboxOptions> _outboxOptions = Options.Create(new AuditOutboxOptions());
 
     public CreateSupplierHandlerTests()
     {
@@ -26,13 +30,22 @@ public sealed class CreateSupplierHandlerTests
         _auditClient,
         _correlation,
         new CreateSupplierValidator(),
+        _outboxOptions,
+        _timeProvider,
         NullLogger<CreateSupplierHandler>.Instance);
 
     [Fact]
-    public async Task HandleAsync_ShouldPersistAndRecordAudit_WhenValid()
+    public async Task HandleAsync_ShouldPersistAtomicallyAndRecordAudit_WhenValid()
     {
-        _repository.CreateAsync(Arg.Any<Supplier>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
-            .Returns(call => new CreateSupplierPersistenceResult(call.Arg<Supplier>(), CreatedFromIdempotency: false));
+        _repository.CreateAsync(
+                Arg.Any<Supplier>(),
+                Arg.Any<AuditOutboxItem>(),
+                Arg.Any<string?>(),
+                Arg.Any<CancellationToken>())
+            .Returns(call => new CreateSupplierPersistenceResult(
+                call.Arg<Supplier>(),
+                CreatedFromIdempotency: false,
+                AuditEventId: call.Arg<AuditOutboxItem>().EventId));
 
         _auditClient.RecordAuditEventAsync(Arg.Any<AuditDispatchRequest>(), Arg.Any<CancellationToken>())
             .Returns(call => new AuditDispatchResult(true, call.Arg<AuditDispatchRequest>().EventId));
@@ -53,38 +66,67 @@ public sealed class CreateSupplierHandlerTests
         Assert.Equal("RECORDED", outcome.AuditStatus);
         Assert.Equal("IN", outcome.Supplier.CountryCode);
         Assert.Equal(SupplierStatus.PROSPECT, outcome.Supplier.OnboardingStatus);
+
+        await _repository.Received(1).CreateAsync(
+            Arg.Is<Supplier>(s => s.SupplierId == outcome.Supplier.SupplierId),
+            Arg.Is<AuditOutboxItem>(o =>
+                o.ResourceId == outcome.Supplier.SupplierId &&
+                o.Status == AuditOutboxStatus.PENDING &&
+                o.RetryCount == 0),
+            "idemp-key-0001",
+            Arg.Any<CancellationToken>());
+
         await _auditClient.Received(1).RecordAuditEventAsync(
             Arg.Is<AuditDispatchRequest>(r =>
                 r.Action == "SUPPLIER_CREATED" &&
                 r.ResourceType == "SUPPLIER" &&
                 r.CorrelationId == "corr-unit-test-01"),
             Arg.Any<CancellationToken>());
+
+        await _repository.Received(1).DeleteAuditOutboxAsync(
+            Arg.Is<AuditOutboxItem>(o => o.ResourceId == outcome.Supplier.SupplierId),
+            Arg.Any<CancellationToken>());
     }
 
     [Fact]
     public async Task HandleAsync_ShouldFailWithoutCallingAudit_WhenPersistenceFails()
     {
-        _repository.CreateAsync(Arg.Any<Supplier>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+        _repository.CreateAsync(
+                Arg.Any<Supplier>(),
+                Arg.Any<AuditOutboxItem>(),
+                Arg.Any<string?>(),
+                Arg.Any<CancellationToken>())
             .ThrowsAsync(new OrbitDependencyUnavailableException("PERSISTENCE_UNAVAILABLE", "DynamoDB Local down"));
 
         CreateSupplierHandler handler = CreateHandler();
 
         await Assert.ThrowsAsync<OrbitDependencyUnavailableException>(() =>
             handler.HandleAsync(
-                new CreateSupplierCommand("Acme Corp", "US", null, null, "LOW", null, "analyst-1"),
+                new CreateSupplierCommand("Acme Corp", "US", null, null, "LOW", "idemp-fail-01", "analyst-1"),
                 CancellationToken.None));
 
         await _auditClient.DidNotReceiveWithAnyArgs().RecordAuditEventAsync(default!, default);
     }
 
     [Fact]
-    public async Task HandleAsync_ShouldEnqueueOutbox_WhenAuditServiceUnavailable()
+    public async Task HandleAsync_ShouldKeepDurableOutboxAndScheduleRetry_WhenAuditServiceTransientlyUnavailable()
     {
-        _repository.CreateAsync(Arg.Any<Supplier>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
-            .Returns(call => new CreateSupplierPersistenceResult(call.Arg<Supplier>(), CreatedFromIdempotency: false));
+        _repository.CreateAsync(
+                Arg.Any<Supplier>(),
+                Arg.Any<AuditOutboxItem>(),
+                Arg.Any<string?>(),
+                Arg.Any<CancellationToken>())
+            .Returns(call => new CreateSupplierPersistenceResult(
+                call.Arg<Supplier>(),
+                CreatedFromIdempotency: false,
+                AuditEventId: call.Arg<AuditOutboxItem>().EventId));
 
         _auditClient.RecordAuditEventAsync(Arg.Any<AuditDispatchRequest>(), Arg.Any<CancellationToken>())
-            .Returns(call => new AuditDispatchResult(false, call.Arg<AuditDispatchRequest>().EventId, "Unavailable"));
+            .Returns(call => new AuditDispatchResult(
+                false,
+                call.Arg<AuditDispatchRequest>().EventId,
+                "Unavailable",
+                AuditFailureKind.Transient));
 
         CreateSupplierHandler handler = CreateHandler();
         CreateSupplierOutcome outcome = await handler.HandleAsync(
@@ -93,9 +135,80 @@ public sealed class CreateSupplierHandlerTests
 
         Assert.True(outcome.Created);
         Assert.Equal("PENDING_RETRY", outcome.AuditStatus);
-        await _repository.Received(1).EnqueueAuditOutboxAsync(
-            Arg.Is<AuditOutboxItem>(o => o.ResourceId == outcome.Supplier.SupplierId && o.Action == "SUPPLIER_CREATED"),
+
+        await _repository.DidNotReceiveWithAnyArgs().DeleteAuditOutboxAsync(default!, default);
+        await _repository.Received(1).RescheduleAuditOutboxAsync(
+            Arg.Is<AuditOutboxItem>(o => o.ResourceId == outcome.Supplier.SupplierId),
+            0,
+            _timeProvider.GetUtcNow().AddSeconds(5),
+            _timeProvider.GetUtcNow(),
+            "Unavailable",
             Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task HandleAsync_ShouldMoveOutboxToDeadLetter_WhenAuditServicePermanentlyRejects()
+    {
+        _repository.CreateAsync(
+                Arg.Any<Supplier>(),
+                Arg.Any<AuditOutboxItem>(),
+                Arg.Any<string?>(),
+                Arg.Any<CancellationToken>())
+            .Returns(call => new CreateSupplierPersistenceResult(
+                call.Arg<Supplier>(),
+                CreatedFromIdempotency: false,
+                AuditEventId: call.Arg<AuditOutboxItem>().EventId));
+
+        _auditClient.RecordAuditEventAsync(Arg.Any<AuditDispatchRequest>(), Arg.Any<CancellationToken>())
+            .Returns(call => new AuditDispatchResult(
+                false,
+                call.Arg<AuditDispatchRequest>().EventId,
+                "InvalidArgument: invalid payload",
+                AuditFailureKind.Permanent));
+
+        CreateSupplierHandler handler = CreateHandler();
+        CreateSupplierOutcome outcome = await handler.HandleAsync(
+            new CreateSupplierCommand("Acme Corp", "US", null, null, "HIGH", "idemp-key-0003", "analyst-1"),
+            CancellationToken.None);
+
+        Assert.True(outcome.Created);
+        Assert.Equal("DEAD_LETTER", outcome.AuditStatus);
+
+        await _repository.Received(1).MoveToDeadLetterAsync(
+            Arg.Is<AuditOutboxItem>(o => o.ResourceId == outcome.Supplier.SupplierId),
+            0,
+            AuditOutboxFailureKind.PERMANENT,
+            _timeProvider.GetUtcNow(),
+            "InvalidArgument: invalid payload",
+            Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task HandleAsync_ShouldReturnIdempotentReplayWithoutDispatchingAudit_WhenKeyAlreadyExists()
+    {
+        Supplier existing = Supplier.Create("Existing Supplier", "US", null, null, RiskTier.LOW, _timeProvider.GetUtcNow());
+
+        _repository.CreateAsync(
+                Arg.Any<Supplier>(),
+                Arg.Any<AuditOutboxItem>(),
+                "idemp-replay-01",
+                Arg.Any<CancellationToken>())
+            .Returns(new CreateSupplierPersistenceResult(
+                existing,
+                CreatedFromIdempotency: true,
+                AuditEventId: "evt_existing_1"));
+
+        CreateSupplierHandler handler = CreateHandler();
+        CreateSupplierOutcome outcome = await handler.HandleAsync(
+            new CreateSupplierCommand("Existing Supplier", "US", null, null, "LOW", "idemp-replay-01", "analyst-1"),
+            CancellationToken.None);
+
+        Assert.False(outcome.Created);
+        Assert.Equal("IDEMPOTENT_REPLAY", outcome.AuditStatus);
+        Assert.Equal("evt_existing_1", outcome.AuditEventId);
+        Assert.Equal(existing.SupplierId, outcome.Supplier.SupplierId);
+
+        await _auditClient.DidNotReceiveWithAnyArgs().RecordAuditEventAsync(default!, default);
     }
 
     [Fact]
@@ -108,6 +221,6 @@ public sealed class CreateSupplierHandlerTests
                 new CreateSupplierCommand("Acme Corp", "USA", null, null, "LOW", null, "analyst-1"),
                 CancellationToken.None));
 
-        await _repository.DidNotReceiveWithAnyArgs().CreateAsync(default!, default, default);
+        await _repository.DidNotReceiveWithAnyArgs().CreateAsync(default!, default!, default, default);
     }
 }

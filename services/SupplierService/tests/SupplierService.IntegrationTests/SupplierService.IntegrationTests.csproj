@@ -17,5 +17,12 @@
     <ProjectReference Include="..\..\src\SupplierService.Api\SupplierService.Api.csproj" />
     <ProjectReference Include="..\..\src\SupplierService.Application\SupplierService.Application.csproj" />
     <ProjectReference Include="..\..\src\SupplierService.Domain\SupplierService.Domain.csproj" />
+    <ProjectReference Include="..\..\src\SupplierService.Infrastructure\SupplierService.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\..\AuditService\src\AuditService.Api\AuditService.Api.csproj">
+      <Aliases>AuditApi</Aliases>
+    </ProjectReference>
+    <ProjectReference Include="..\..\..\AuditService\src\AuditService.Application\AuditService.Application.csproj" />
+    <ProjectReference Include="..\..\..\AuditService\src\AuditService.Domain\AuditService.Domain.csproj" />
+    <ProjectReference Include="..\..\..\AuditService\src\AuditService.Infrastructure\AuditService.Infrastructure.csproj" />
   </ItemGroup>
 </Project>

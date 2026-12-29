@@ -29,6 +29,15 @@ builder.Services.AddOptions<AuditServiceOptions>()
     .Validate(o => Uri.TryCreate(o.GrpcEndpoint, UriKind.Absolute, out _), "AuditService:GrpcEndpoint must be a valid URI.")
     .ValidateOnStart();
 
+builder.Services.AddOptions<AuditOutboxOptions>()
+    .Bind(builder.Configuration.GetSection(AuditOutboxOptions.SectionName))
+    .Validate(o => o.MaxRetryAttempts is >= 1 and <= 50, "AuditOutbox:MaxRetryAttempts must be between 1 and 50.")
+    .Validate(o => o.PollIntervalSeconds >= 1 && o.BaseBackoffSeconds >= 1 && o.MaxBackoffSeconds >= o.BaseBackoffSeconds, "AuditOutbox backoff settings are invalid.")
+    .Validate(o => o.LeaseDurationSeconds >= 5 && o.BatchSize is >= 1 and <= 100, "AuditOutbox lease/batch settings are invalid.")
+    .ValidateOnStart();
+
+builder.Services.AddSingleton(TimeProvider.System);
+
 builder.Services.AddSingleton<IAmazonDynamoDB>(sp =>
     DynamoDbClientFactory.Create(sp.GetRequiredService<IOptions<DynamoDbOptions>>()));
 
