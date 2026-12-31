@@ -54,7 +54,8 @@ public static class ServiceDefaultsExtensions
                         "Content-Type",
                         "Authorization",
                         CorrelationIdHeaders.HeaderName,
-                        CorrelationIdHeaders.IdempotencyKeyHeader)
+                        CorrelationIdHeaders.IdempotencyKeyHeader,
+                        "X-Actor-Id")
                     .WithExposedHeaders(
                         CorrelationIdHeaders.HeaderName,
                         CorrelationIdHeaders.AuditStatusHeader);

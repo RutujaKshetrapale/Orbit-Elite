@@ -578,4 +578,121 @@ public sealed class SupplierApiTests(SupplierApiFactory factory) : IClassFixture
         HttpResponseMessage response = await client.GetAsync("/api/v1/suppliers/sup_does_not_exist");
         Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
     }
+
+    [Theory]
+    [InlineData("http://localhost:5173")]
+    [InlineData("http://127.0.0.1:5173")]
+    [InlineData("http://localhost:3000")]
+    public async Task PreflightOptions_ShouldAllowPostWithXActorIdAndRequiredHeaders_ForAllowedOrigin(string allowedOrigin)
+    {
+        using HttpClient client = factory.CreateClient();
+        using HttpRequestMessage request = new(HttpMethod.Options, "/api/v1/suppliers");
+        request.Headers.Add("Origin", allowedOrigin);
+        request.Headers.Add("Access-Control-Request-Method", "POST");
+        request.Headers.Add(
+            "Access-Control-Request-Headers",
+            "content-type, x-actor-id, idempotency-key, x-correlation-id");
+
+        using HttpResponseMessage response = await client.SendAsync(request);
+
+        Assert.True(response.IsSuccessStatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        Assert.Equal(allowedOrigin, response.Headers.GetValues("Access-Control-Allow-Origin").Single());
+
+        HashSet<string> allowedMethods = ParseHeaderTokens(response, "Access-Control-Allow-Methods");
+        Assert.Contains("POST", allowedMethods);
+
+        HashSet<string> allowedHeaders = ParseHeaderTokens(response, "Access-Control-Allow-Headers");
+        Assert.Contains("Content-Type", allowedHeaders);
+        Assert.Contains("X-Actor-Id", allowedHeaders);
+        Assert.Contains(CorrelationIdHeaders.IdempotencyKeyHeader, allowedHeaders);
+        Assert.Contains(CorrelationIdHeaders.HeaderName, allowedHeaders);
+    }
+
+    [Fact]
+    public async Task PreflightOptions_ShouldAllowGetWithAuthorizationAndCorrelationHeaders_ForAllowedOrigin()
+    {
+        using HttpClient client = factory.CreateClient();
+        using HttpRequestMessage request = new(HttpMethod.Options, "/api/v1/suppliers");
+        request.Headers.Add("Origin", "http://localhost:5173");
+        request.Headers.Add("Access-Control-Request-Method", "GET");
+        request.Headers.Add("Access-Control-Request-Headers", "authorization, x-correlation-id");
+
+        using HttpResponseMessage response = await client.SendAsync(request);
+
+        Assert.True(response.IsSuccessStatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        Assert.Equal("http://localhost:5173", response.Headers.GetValues("Access-Control-Allow-Origin").Single());
+
+        HashSet<string> allowedMethods = ParseHeaderTokens(response, "Access-Control-Allow-Methods");
+        Assert.Contains("GET", allowedMethods);
+
+        HashSet<string> allowedHeaders = ParseHeaderTokens(response, "Access-Control-Allow-Headers");
+        Assert.Contains("Authorization", allowedHeaders);
+        Assert.Contains(CorrelationIdHeaders.HeaderName, allowedHeaders);
+    }
+
+    [Fact]
+    public async Task GetSuppliers_ShouldExposeExpectedResponseHeadersWithoutExposingXActorId_ForAllowedOrigin()
+    {
+        using HttpClient client = factory.CreateClient();
+        using HttpRequestMessage request = new(HttpMethod.Get, "/api/v1/suppliers");
+        request.Headers.Add("Origin", "http://localhost:5173");
+
+        using HttpResponseMessage response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal("http://localhost:5173", response.Headers.GetValues("Access-Control-Allow-Origin").Single());
+
+        HashSet<string> exposedHeaders = ParseHeaderTokens(response, "Access-Control-Expose-Headers");
+        Assert.Contains(CorrelationIdHeaders.HeaderName, exposedHeaders);
+        Assert.Contains(CorrelationIdHeaders.AuditStatusHeader, exposedHeaders);
+        Assert.DoesNotContain("X-Actor-Id", exposedHeaders);
+    }
+
+    [Theory]
+    [InlineData("https://evil.example.com")]
+    [InlineData("http://localhost:5174")]
+    public async Task PreflightOptions_ShouldNotGrantCorsAccess_ForDisallowedOrigin(string disallowedOrigin)
+    {
+        using HttpClient client = factory.CreateClient();
+        using HttpRequestMessage request = new(HttpMethod.Options, "/api/v1/suppliers");
+        request.Headers.Add("Origin", disallowedOrigin);
+        request.Headers.Add("Access-Control-Request-Method", "POST");
+        request.Headers.Add(
+            "Access-Control-Request-Headers",
+            "content-type, x-actor-id, idempotency-key, x-correlation-id");
+
+        using HttpResponseMessage response = await client.SendAsync(request);
+
+        Assert.False(response.Headers.Contains("Access-Control-Allow-Origin"));
+        Assert.False(response.Headers.Contains("Access-Control-Allow-Methods"));
+        Assert.False(response.Headers.Contains("Access-Control-Allow-Headers"));
+    }
+
+    [Fact]
+    public async Task PreflightOptions_ShouldNotAllowUnconfiguredRequestHeader()
+    {
+        using HttpClient client = factory.CreateClient();
+        using HttpRequestMessage request = new(HttpMethod.Options, "/api/v1/suppliers");
+        request.Headers.Add("Origin", "http://localhost:5173");
+        request.Headers.Add("Access-Control-Request-Method", "POST");
+        request.Headers.Add("Access-Control-Request-Headers", "content-type, x-unconfigured-header");
+
+        using HttpResponseMessage response = await client.SendAsync(request);
+
+        Assert.False(response.Headers.Contains("Access-Control-Allow-Headers"));
+    }
+
+    private static HashSet<string> ParseHeaderTokens(HttpResponseMessage response, string headerName)
+    {
+        Assert.True(
+            response.Headers.TryGetValues(headerName, out IEnumerable<string>? values),
+            $"Expected response header '{headerName}' to be present.");
+        Assert.NotNull(values);
+
+        return values
+            .SelectMany(value => value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
 }

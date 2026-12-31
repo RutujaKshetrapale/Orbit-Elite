@@ -133,4 +133,60 @@ public sealed class AuditApiTests(AuditApiFactory factory) : IClassFixture<Audit
         Assert.Equal("evt_integration_1", query.Items[0].EventId);
         Assert.Equal("SUPPLIER_CREATED", query.Items[0].Action);
     }
+
+    [Fact]
+    public async Task PreflightOptions_ShouldAllowPostWithXActorIdAndSharedHeaders_ForAllowedOrigin()
+    {
+        using HttpClient client = factory.CreateClient();
+        using HttpRequestMessage request = new(HttpMethod.Options, "/api/v1/audit-events");
+        request.Headers.Add("Origin", "http://localhost:5173");
+        request.Headers.Add("Access-Control-Request-Method", "POST");
+        request.Headers.Add(
+            "Access-Control-Request-Headers",
+            "content-type, authorization, x-actor-id, idempotency-key, x-correlation-id");
+
+        using HttpResponseMessage response = await client.SendAsync(request);
+
+        Assert.True(response.IsSuccessStatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+        Assert.Equal("http://localhost:5173", response.Headers.GetValues("Access-Control-Allow-Origin").Single());
+
+        HashSet<string> allowedMethods = ParseHeaderTokens(response, "Access-Control-Allow-Methods");
+        Assert.Contains("POST", allowedMethods);
+
+        HashSet<string> allowedHeaders = ParseHeaderTokens(response, "Access-Control-Allow-Headers");
+        Assert.Contains("Content-Type", allowedHeaders);
+        Assert.Contains("Authorization", allowedHeaders);
+        Assert.Contains("X-Actor-Id", allowedHeaders);
+        Assert.Contains(CorrelationIdHeaders.IdempotencyKeyHeader, allowedHeaders);
+        Assert.Contains(CorrelationIdHeaders.HeaderName, allowedHeaders);
+    }
+
+    [Fact]
+    public async Task PreflightOptions_ShouldNotGrantCorsAccess_ForDisallowedOrigin()
+    {
+        using HttpClient client = factory.CreateClient();
+        using HttpRequestMessage request = new(HttpMethod.Options, "/api/v1/audit-events");
+        request.Headers.Add("Origin", "https://evil.example.com");
+        request.Headers.Add("Access-Control-Request-Method", "POST");
+        request.Headers.Add("Access-Control-Request-Headers", "content-type, x-actor-id");
+
+        using HttpResponseMessage response = await client.SendAsync(request);
+
+        Assert.False(response.Headers.Contains("Access-Control-Allow-Origin"));
+        Assert.False(response.Headers.Contains("Access-Control-Allow-Methods"));
+        Assert.False(response.Headers.Contains("Access-Control-Allow-Headers"));
+    }
+
+    private static HashSet<string> ParseHeaderTokens(HttpResponseMessage response, string headerName)
+    {
+        Assert.True(
+            response.Headers.TryGetValues(headerName, out IEnumerable<string>? values),
+            $"Expected response header '{headerName}' to be present.");
+        Assert.NotNull(values);
+
+        return values
+            .SelectMany(value => value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
 }
