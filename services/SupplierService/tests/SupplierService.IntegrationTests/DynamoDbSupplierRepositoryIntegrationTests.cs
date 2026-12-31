@@ -1,5 +1,7 @@
+using Amazon.DynamoDBv2.Model;
 using Orbit.BuildingBlocks.Errors;
 using SupplierService.Application.Abstractions;
+using SupplierService.Application.Commands;
 using SupplierService.Domain.Entities;
 using SupplierService.IntegrationTests.Support;
 using Xunit;
@@ -50,6 +52,7 @@ public sealed class DynamoDbSupplierRepositoryIntegrationTests
             supplier,
             outbox,
             idempotencyKey: null,
+            requestHash: null,
             CancellationToken.None);
 
         Assert.False(result.CreatedFromIdempotency);
@@ -84,6 +87,7 @@ public sealed class DynamoDbSupplierRepositoryIntegrationTests
                 supplier,
                 CreateOutbox($"evt_list_{i}", supplier.SupplierId, created),
                 null,
+                null,
                 CancellationToken.None);
         }
 
@@ -109,26 +113,41 @@ public sealed class DynamoDbSupplierRepositoryIntegrationTests
         await scope.InitializeAsync();
 
         DateTimeOffset now = new(2026, 12, 29, 11, 0, 0, TimeSpan.Zero);
-        Supplier firstCandidate = Supplier.Create("Apex Corp", "US", null, null, RiskTier.MEDIUM, now);
+        Supplier firstCandidate = Supplier.Create("Apex Corp", "US", "US-TAX-1", "REG-10", RiskTier.MEDIUM, now);
         AuditOutboxItem firstOutbox = CreateOutbox("evt_atomic_1", firstCandidate.SupplierId, now);
+        string firstHash = CreateSupplierRequestHasher.ComputeHash(firstCandidate);
 
         CreateSupplierPersistenceResult first = await scope.Repository.CreateAsync(
             firstCandidate,
             firstOutbox,
             "idemp-atomic-001",
+            firstHash,
             CancellationToken.None);
 
         Assert.False(first.CreatedFromIdempotency);
         Assert.Equal("evt_atomic_1", first.AuditEventId);
 
-        // Retry with same Idempotency-Key but new candidate IDs
-        Supplier secondCandidate = Supplier.Create("Apex Corp", "US", null, null, RiskTier.MEDIUM, now.AddSeconds(2));
+        GetItemResponse storedIdemp = await scope.Client.GetItemAsync(new GetItemRequest
+        {
+            TableName = scope.TableName,
+            Key = new Dictionary<string, AttributeValue>
+            {
+                ["PK"] = new AttributeValue { S = "IDEMP#SUPPLIER#idemp-atomic-001" },
+                ["SK"] = new AttributeValue { S = "META" }
+            },
+            ConsistentRead = true
+        });
+        Assert.Equal(firstHash, storedIdemp.Item["request_hash"].S);
+
+        // Retry with same Idempotency-Key and canonical-equivalent payload (whitespace / case differences)
+        Supplier secondCandidate = Supplier.Create("  Apex Corp ", "us", "US-TAX-1", " REG-10 ", RiskTier.MEDIUM, now.AddSeconds(2));
         AuditOutboxItem secondOutbox = CreateOutbox("evt_atomic_2", secondCandidate.SupplierId, now.AddSeconds(2));
 
         CreateSupplierPersistenceResult replay = await scope.Repository.CreateAsync(
             secondCandidate,
             secondOutbox,
             "idemp-atomic-001",
+            CreateSupplierRequestHasher.ComputeHash(secondCandidate),
             CancellationToken.None);
 
         Assert.True(replay.CreatedFromIdempotency);
@@ -143,6 +162,169 @@ public sealed class DynamoDbSupplierRepositoryIntegrationTests
     }
 
     [Fact]
+    public async Task CreateAsync_ShouldThrowConflict_WhenSameIdempotencyKeyUsedWithDifferentFields()
+    {
+        await using IsolatedSupplierDynamoDbScope scope = new();
+        await scope.InitializeAsync();
+
+        DateTimeOffset now = new(2026, 12, 29, 11, 15, 0, TimeSpan.Zero);
+        Supplier original = Supplier.Create("Baseline Co", "US", "TAX-100", "REG-100", RiskTier.MEDIUM, now);
+        await scope.Repository.CreateAsync(
+            original,
+            CreateOutbox("evt_base_1", original.SupplierId, now),
+            "idemp-conflict-fields-01",
+            CreateSupplierRequestHasher.ComputeHash(original),
+            CancellationToken.None);
+
+        Supplier[] conflictingVariants =
+        [
+            Supplier.Create("Changed Legal Name", "US", "TAX-100", "REG-100", RiskTier.MEDIUM, now.AddSeconds(1)),
+            Supplier.Create("Baseline Co", "DE", "TAX-100", "REG-100", RiskTier.MEDIUM, now.AddSeconds(2)),
+            Supplier.Create("Baseline Co", "US", "TAX-999", "REG-100", RiskTier.MEDIUM, now.AddSeconds(3)),
+            Supplier.Create("Baseline Co", "US", "TAX-100", "REG-999", RiskTier.MEDIUM, now.AddSeconds(4)),
+            Supplier.Create("Baseline Co", "US", "TAX-100", "REG-100", RiskTier.HIGH, now.AddSeconds(5))
+        ];
+
+        for (int i = 0; i < conflictingVariants.Length; i++)
+        {
+            Supplier variant = conflictingVariants[i];
+            OrbitConflictException ex = await Assert.ThrowsAsync<OrbitConflictException>(() =>
+                scope.Repository.CreateAsync(
+                    variant,
+                    CreateOutbox($"evt_conflict_var_{i}", variant.SupplierId, now.AddSeconds(i + 1)),
+                    "idemp-conflict-fields-01",
+                    CreateSupplierRequestHasher.ComputeHash(variant),
+                    CancellationToken.None));
+
+            Assert.Equal("IDEMPOTENCY_KEY_CONFLICT", ex.Code);
+            Assert.Null(await scope.Repository.GetByIdAsync(variant.SupplierId, CancellationToken.None));
+        }
+
+        PagedSuppliersResult stored = await scope.Repository.ListAsync(null, 10, null, CancellationToken.None);
+        Supplier onlySupplier = Assert.Single(stored.Items);
+        Assert.Equal(original.SupplierId, onlySupplier.SupplierId);
+    }
+
+    [Fact]
+    public async Task CreateAsync_ShouldCreateIndependentSuppliers_WhenDifferentKeysUsedWithIdenticalPayloads()
+    {
+        await using IsolatedSupplierDynamoDbScope scope = new();
+        await scope.InitializeAsync();
+
+        DateTimeOffset now = new(2026, 12, 29, 11, 20, 0, TimeSpan.Zero);
+        Supplier first = Supplier.Create("Identical Corp", "GB", "GB123", "REG-GB", RiskTier.LOW, now);
+        Supplier second = Supplier.Create("Identical Corp", "GB", "GB123", "REG-GB", RiskTier.LOW, now.AddSeconds(1));
+
+        CreateSupplierPersistenceResult r1 = await scope.Repository.CreateAsync(
+            first,
+            CreateOutbox("evt_ind_1", first.SupplierId, now),
+            "idemp-ind-001",
+            CreateSupplierRequestHasher.ComputeHash(first),
+            CancellationToken.None);
+
+        CreateSupplierPersistenceResult r2 = await scope.Repository.CreateAsync(
+            second,
+            CreateOutbox("evt_ind_2", second.SupplierId, now.AddSeconds(1)),
+            "idemp-ind-002",
+            CreateSupplierRequestHasher.ComputeHash(second),
+            CancellationToken.None);
+
+        Assert.False(r1.CreatedFromIdempotency);
+        Assert.False(r2.CreatedFromIdempotency);
+        Assert.NotEqual(r1.Supplier.SupplierId, r2.Supplier.SupplierId);
+
+        PagedSuppliersResult stored = await scope.Repository.ListAsync(null, 10, null, CancellationToken.None);
+        Assert.Equal(2, stored.Items.Count);
+    }
+
+    [Fact]
+    public async Task CreateAsync_ShouldDeduplicateConcurrentSameKeySamePayloadRequests()
+    {
+        await using IsolatedSupplierDynamoDbScope scope = new();
+        await scope.InitializeAsync();
+
+        DateTimeOffset now = new(2026, 12, 29, 11, 25, 0, TimeSpan.Zero);
+        const string key = "idemp-conc-same-01";
+
+        Task<CreateSupplierPersistenceResult>[] tasks = Enumerable.Range(1, 4)
+            .Select(i =>
+            {
+                Supplier candidate = Supplier.Create("Concurrent Match Ltd", "US", "US-888", "REG-888", RiskTier.MEDIUM, now.AddMilliseconds(i));
+                AuditOutboxItem outbox = CreateOutbox($"evt_conc_same_{i}", candidate.SupplierId, now.AddMilliseconds(i));
+                return scope.Repository.CreateAsync(
+                    candidate,
+                    outbox,
+                    key,
+                    CreateSupplierRequestHasher.ComputeHash(candidate),
+                    CancellationToken.None);
+            })
+            .ToArray();
+
+        CreateSupplierPersistenceResult[] results = await Task.WhenAll(tasks);
+
+        Assert.Equal(1, results.Count(r => !r.CreatedFromIdempotency));
+        Assert.Equal(3, results.Count(r => r.CreatedFromIdempotency));
+
+        string winningSupplierId = results.Single(r => !r.CreatedFromIdempotency).Supplier.SupplierId;
+        Assert.All(results, r => Assert.Equal(winningSupplierId, r.Supplier.SupplierId));
+
+        PagedSuppliersResult stored = await scope.Repository.ListAsync(null, 10, null, CancellationToken.None);
+        Assert.Single(stored.Items);
+
+        IReadOnlyList<AuditOutboxItem> pending = await scope.Repository.GetPendingAuditOutboxAsync(10, now.AddMinutes(1), CancellationToken.None);
+        Assert.Single(pending);
+    }
+
+    [Fact]
+    public async Task CreateAsync_ShouldPreventWrongReplayOnConcurrentConflictingPayloads()
+    {
+        await using IsolatedSupplierDynamoDbScope scope = new();
+        await scope.InitializeAsync();
+
+        DateTimeOffset now = new(2026, 12, 29, 11, 28, 0, TimeSpan.Zero);
+        const string key = "idemp-conc-conflict-01";
+
+        Supplier candidateA = Supplier.Create("Alpha Entity Ltd", "US", "TAX-A", null, RiskTier.LOW, now);
+        Supplier candidateB = Supplier.Create("Beta Entity Ltd", "DE", "TAX-B", null, RiskTier.HIGH, now.AddMilliseconds(1));
+
+        Task<(bool Success, CreateSupplierPersistenceResult? Result, OrbitConflictException? Conflict)> RunCreate(Supplier candidate, string eventId)
+            => Task.Run(async () =>
+            {
+                try
+                {
+                    CreateSupplierPersistenceResult res = await scope.Repository.CreateAsync(
+                        candidate,
+                        CreateOutbox(eventId, candidate.SupplierId, candidate.CreatedAt),
+                        key,
+                        CreateSupplierRequestHasher.ComputeHash(candidate),
+                        CancellationToken.None);
+                    return (true, (CreateSupplierPersistenceResult?)res, (OrbitConflictException?)null);
+                }
+                catch (OrbitConflictException ex)
+                {
+                    return (false, (CreateSupplierPersistenceResult?)null, (OrbitConflictException?)ex);
+                }
+            });
+
+        (bool Success, CreateSupplierPersistenceResult? Result, OrbitConflictException? Conflict)[] outcomes = await Task.WhenAll(
+            RunCreate(candidateA, "evt_conc_a"),
+            RunCreate(candidateB, "evt_conc_b"));
+
+        Assert.Equal(1, outcomes.Count(o => o.Success));
+        Assert.Equal(1, outcomes.Count(o => !o.Success));
+
+        CreateSupplierPersistenceResult winner = outcomes.Single(o => o.Success).Result!;
+        OrbitConflictException loserConflict = outcomes.Single(o => !o.Success).Conflict!;
+
+        Assert.False(winner.CreatedFromIdempotency);
+        Assert.Contains(loserConflict.Code, new[] { "IDEMPOTENCY_KEY_CONFLICT", "SUPPLIER_CREATE_CONFLICT" });
+
+        PagedSuppliersResult stored = await scope.Repository.ListAsync(null, 10, null, CancellationToken.None);
+        Supplier onlyStored = Assert.Single(stored.Items);
+        Assert.Equal(winner.Supplier.SupplierId, onlyStored.SupplierId);
+    }
+
+    [Fact]
     public async Task CreateAsync_ShouldRollBackEntireTransaction_WhenOutboxPutConditionFails()
     {
         await using IsolatedSupplierDynamoDbScope scope = new();
@@ -151,7 +333,12 @@ public sealed class DynamoDbSupplierRepositoryIntegrationTests
         DateTimeOffset now = new(2026, 12, 29, 11, 30, 0, TimeSpan.Zero);
         Supplier existing = Supplier.Create("Existing Seed", "GB", null, null, RiskTier.LOW, now);
         AuditOutboxItem conflictingOutbox = CreateOutbox("evt_conflict_sk", existing.SupplierId, now);
-        await scope.Repository.CreateAsync(existing, conflictingOutbox, "idemp-seed-1", CancellationToken.None);
+        await scope.Repository.CreateAsync(
+            existing,
+            conflictingOutbox,
+            "idemp-seed-1",
+            CreateSupplierRequestHasher.ComputeHash(existing),
+            CancellationToken.None);
 
         // Force outbox Put condition (attribute_not_exists(PK) AND attribute_not_exists(SK)) to fail
         Supplier rolledBackCandidate = Supplier.Create("Rolled Back Supplier", "GB", null, null, RiskTier.HIGH, now);
@@ -162,6 +349,7 @@ public sealed class DynamoDbSupplierRepositoryIntegrationTests
                 rolledBackCandidate,
                 duplicateSkOutbox,
                 "idemp-should-rollback-1",
+                CreateSupplierRequestHasher.ComputeHash(rolledBackCandidate),
                 CancellationToken.None));
 
         // Verify Supplier write was rolled back
@@ -173,6 +361,7 @@ public sealed class DynamoDbSupplierRepositoryIntegrationTests
             rolledBackCandidate,
             freshOutbox,
             "idemp-should-rollback-1",
+            CreateSupplierRequestHasher.ComputeHash(rolledBackCandidate),
             CancellationToken.None);
 
         Assert.False(recovered.CreatedFromIdempotency);
@@ -188,7 +377,7 @@ public sealed class DynamoDbSupplierRepositoryIntegrationTests
         DateTimeOffset t0 = new(2026, 12, 29, 12, 0, 0, TimeSpan.Zero);
         Supplier supplier = Supplier.Create("Outbox Lifecycle Ltd", "IN", null, null, RiskTier.MEDIUM, t0);
         AuditOutboxItem outbox = CreateOutbox("evt_lifecycle_1", supplier.SupplierId, t0);
-        await scope.Repository.CreateAsync(supplier, outbox, null, CancellationToken.None);
+        await scope.Repository.CreateAsync(supplier, outbox, null, null, CancellationToken.None);
 
         IReadOnlyList<AuditOutboxItem> initial = await scope.Repository.GetPendingAuditOutboxAsync(10, t0, CancellationToken.None);
         AuditOutboxItem pending = Assert.Single(initial);
@@ -277,6 +466,7 @@ public sealed class DynamoDbSupplierRepositoryIntegrationTests
                 supplier,
                 CreateOutbox($"evt_bo_{i:D2}", supplier.SupplierId, created, nextAttemptAt: t0.AddMinutes(5)),
                 null,
+                null,
                 CancellationToken.None);
         }
 
@@ -287,6 +477,7 @@ public sealed class DynamoDbSupplierRepositoryIntegrationTests
             await scope.Repository.CreateAsync(
                 supplier,
                 CreateOutbox($"evt_ready_{i}", supplier.SupplierId, created, nextAttemptAt: t0),
+                null,
                 null,
                 CancellationToken.None);
         }

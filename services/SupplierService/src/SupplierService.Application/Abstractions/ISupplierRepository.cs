@@ -18,6 +18,7 @@ public interface ISupplierRepository
         Supplier supplier,
         AuditOutboxItem outboxItem,
         string? idempotencyKey,
+        string? requestHash,
         CancellationToken cancellationToken);
 
     Task<Supplier?> GetByIdAsync(string supplierId, CancellationToken cancellationToken);

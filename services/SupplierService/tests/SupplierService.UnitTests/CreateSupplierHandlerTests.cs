@@ -41,6 +41,7 @@ public sealed class CreateSupplierHandlerTests
                 Arg.Any<Supplier>(),
                 Arg.Any<AuditOutboxItem>(),
                 Arg.Any<string?>(),
+                Arg.Any<string?>(),
                 Arg.Any<CancellationToken>())
             .Returns(call => new CreateSupplierPersistenceResult(
                 call.Arg<Supplier>(),
@@ -74,6 +75,7 @@ public sealed class CreateSupplierHandlerTests
                 o.Status == AuditOutboxStatus.PENDING &&
                 o.RetryCount == 0),
             "idemp-key-0001",
+            CreateSupplierRequestHasher.ComputeHash(outcome.Supplier),
             Arg.Any<CancellationToken>());
 
         await _auditClient.Received(1).RecordAuditEventAsync(
@@ -95,6 +97,7 @@ public sealed class CreateSupplierHandlerTests
                 Arg.Any<Supplier>(),
                 Arg.Any<AuditOutboxItem>(),
                 Arg.Any<string?>(),
+                Arg.Any<string?>(),
                 Arg.Any<CancellationToken>())
             .ThrowsAsync(new OrbitDependencyUnavailableException("PERSISTENCE_UNAVAILABLE", "DynamoDB Local down"));
 
@@ -114,6 +117,7 @@ public sealed class CreateSupplierHandlerTests
         _repository.CreateAsync(
                 Arg.Any<Supplier>(),
                 Arg.Any<AuditOutboxItem>(),
+                Arg.Any<string?>(),
                 Arg.Any<string?>(),
                 Arg.Any<CancellationToken>())
             .Returns(call => new CreateSupplierPersistenceResult(
@@ -152,6 +156,7 @@ public sealed class CreateSupplierHandlerTests
         _repository.CreateAsync(
                 Arg.Any<Supplier>(),
                 Arg.Any<AuditOutboxItem>(),
+                Arg.Any<string?>(),
                 Arg.Any<string?>(),
                 Arg.Any<CancellationToken>())
             .Returns(call => new CreateSupplierPersistenceResult(
@@ -192,6 +197,7 @@ public sealed class CreateSupplierHandlerTests
                 Arg.Any<Supplier>(),
                 Arg.Any<AuditOutboxItem>(),
                 "idemp-replay-01",
+                Arg.Any<string?>(),
                 Arg.Any<CancellationToken>())
             .Returns(new CreateSupplierPersistenceResult(
                 existing,
@@ -218,9 +224,119 @@ public sealed class CreateSupplierHandlerTests
 
         await Assert.ThrowsAsync<OrbitValidationException>(() =>
             handler.HandleAsync(
-                new CreateSupplierCommand("Acme Corp", "USA", null, null, "LOW", null, "analyst-1"),
+                new CreateSupplierCommand("Acme Corp", "USA", null, null, "LOW", "idemp-country-01", "analyst-1"),
                 CancellationToken.None));
 
-        await _repository.DidNotReceiveWithAnyArgs().CreateAsync(default!, default!, default, default);
+        await _repository.DidNotReceiveWithAnyArgs().CreateAsync(default!, default!, default, default, default);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("   ")]
+    [InlineData("short")]
+    public async Task HandleAsync_ShouldThrowValidationException_WhenIdempotencyKeyMissingOrTooShort(string? key)
+    {
+        CreateSupplierHandler handler = CreateHandler();
+
+        await Assert.ThrowsAsync<OrbitValidationException>(() =>
+            handler.HandleAsync(
+                new CreateSupplierCommand("Acme Corp", "US", null, null, "LOW", key, "analyst-1"),
+                CancellationToken.None));
+
+        await _repository.DidNotReceiveWithAnyArgs().CreateAsync(default!, default!, default, default, default);
+    }
+
+    [Fact]
+    public async Task HandleAsync_ShouldThrowValidationException_WhenIdempotencyKeyExceedsMaxLength()
+    {
+        CreateSupplierHandler handler = CreateHandler();
+        string tooLong = new('k', 129);
+
+        await Assert.ThrowsAsync<OrbitValidationException>(() =>
+            handler.HandleAsync(
+                new CreateSupplierCommand("Acme Corp", "US", null, null, "LOW", tooLong, "analyst-1"),
+                CancellationToken.None));
+
+        await _repository.DidNotReceiveWithAnyArgs().CreateAsync(default!, default!, default, default, default);
+    }
+
+    [Fact]
+    public async Task HandleAsync_ShouldPropagateConflictWithoutDispatchingAudit_WhenIdempotencyKeyConflicts()
+    {
+        _repository.CreateAsync(
+                Arg.Any<Supplier>(),
+                Arg.Any<AuditOutboxItem>(),
+                "idemp-conflict-01",
+                Arg.Any<string?>(),
+                Arg.Any<CancellationToken>())
+            .ThrowsAsync(new OrbitConflictException("IDEMPOTENCY_KEY_CONFLICT", "Different payload."));
+
+        CreateSupplierHandler handler = CreateHandler();
+
+        OrbitConflictException ex = await Assert.ThrowsAsync<OrbitConflictException>(() =>
+            handler.HandleAsync(
+                new CreateSupplierCommand("Other Corp", "US", null, null, "HIGH", "idemp-conflict-01", "analyst-1"),
+                CancellationToken.None));
+
+        Assert.Equal("IDEMPOTENCY_KEY_CONFLICT", ex.Code);
+        await _auditClient.DidNotReceiveWithAnyArgs().RecordAuditEventAsync(default!, default);
+    }
+
+    [Fact]
+    public async Task HandleAsync_ShouldCreateIndependentSuppliers_WhenDifferentKeysUsedForIdenticalPayloads()
+    {
+        _repository.CreateAsync(
+                Arg.Any<Supplier>(),
+                Arg.Any<AuditOutboxItem>(),
+                Arg.Any<string?>(),
+                Arg.Any<string?>(),
+                Arg.Any<CancellationToken>())
+            .Returns(call => new CreateSupplierPersistenceResult(
+                call.Arg<Supplier>(),
+                CreatedFromIdempotency: false,
+                AuditEventId: call.Arg<AuditOutboxItem>().EventId));
+
+        _auditClient.RecordAuditEventAsync(Arg.Any<AuditDispatchRequest>(), Arg.Any<CancellationToken>())
+            .Returns(call => new AuditDispatchResult(true, call.Arg<AuditDispatchRequest>().EventId));
+
+        CreateSupplierHandler handler = CreateHandler();
+
+        CreateSupplierOutcome first = await handler.HandleAsync(
+            new CreateSupplierCommand("Acme Corp", "US", "TAX-1", "REG-1", "MEDIUM", "idemp-diff-01", "analyst-1"),
+            CancellationToken.None);
+
+        CreateSupplierOutcome second = await handler.HandleAsync(
+            new CreateSupplierCommand("Acme Corp", "US", "TAX-1", "REG-1", "MEDIUM", "idemp-diff-02", "analyst-1"),
+            CancellationToken.None);
+
+        Assert.True(first.Created);
+        Assert.True(second.Created);
+        Assert.NotEqual(first.Supplier.SupplierId, second.Supplier.SupplierId);
+    }
+
+    [Fact]
+    public void RequestHasher_ShouldBeCanonicalAcrossNormalizationAndDistinctAcrossAllFields()
+    {
+        DateTimeOffset ts = _timeProvider.GetUtcNow();
+        Supplier canonicalA = Supplier.Create("  Acme Corp ", "us", "  ", null, RiskTier.LOW, ts);
+        Supplier canonicalB = Supplier.Create("Acme Corp", "US", null, "", RiskTier.LOW, ts.AddMinutes(5));
+
+        string hashA = CreateSupplierRequestHasher.ComputeHash(canonicalA);
+        string hashB = CreateSupplierRequestHasher.ComputeHash(canonicalB);
+
+        Assert.Equal(64, hashA.Length);
+        Assert.Equal(hashA, hashB);
+
+        Assert.NotEqual(hashA, CreateSupplierRequestHasher.ComputeHash(
+            Supplier.Create("Acme Holdings", "US", null, null, RiskTier.LOW, ts)));
+        Assert.NotEqual(hashA, CreateSupplierRequestHasher.ComputeHash(
+            Supplier.Create("Acme Corp", "GB", null, null, RiskTier.LOW, ts)));
+        Assert.NotEqual(hashA, CreateSupplierRequestHasher.ComputeHash(
+            Supplier.Create("Acme Corp", "US", "TAX-9", null, RiskTier.LOW, ts)));
+        Assert.NotEqual(hashA, CreateSupplierRequestHasher.ComputeHash(
+            Supplier.Create("Acme Corp", "US", null, "REG-9", RiskTier.LOW, ts)));
+        Assert.NotEqual(hashA, CreateSupplierRequestHasher.ComputeHash(
+            Supplier.Create("Acme Corp", "US", null, null, RiskTier.HIGH, ts)));
     }
 }

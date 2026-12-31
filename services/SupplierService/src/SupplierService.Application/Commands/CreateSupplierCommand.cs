@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using FluentValidation;
 using FluentValidation.Results;
@@ -66,8 +67,51 @@ public sealed class CreateSupplierValidator : AbstractValidator<CreateSupplierCo
             .WithMessage("risk_tier must be LOW, MEDIUM, or HIGH.");
 
         RuleFor(x => x.IdempotencyKey)
-            .Length(8, 128)
-            .When(x => !string.IsNullOrWhiteSpace(x.IdempotencyKey));
+            .Cascade(CascadeMode.Stop)
+            .Must(k => !string.IsNullOrWhiteSpace(k))
+            .WithMessage("Idempotency-Key header is required.")
+            .Must(k => k!.Trim().Length is >= 8 and <= 128)
+            .WithMessage("Idempotency-Key must be between 8 and 128 characters.");
+    }
+}
+
+public static class CreateSupplierRequestHasher
+{
+    public static string ComputeHash(Supplier supplier)
+    {
+        ArgumentNullException.ThrowIfNull(supplier);
+
+        using MemoryStream buffer = new();
+        using (Utf8JsonWriter writer = new(buffer, new JsonWriterOptions { Indented = false }))
+        {
+            writer.WriteStartObject();
+            writer.WriteString("legal_name", supplier.LegalName);
+            writer.WriteString("country_code", supplier.CountryCode);
+
+            if (supplier.TaxId is null)
+            {
+                writer.WriteNull("tax_id");
+            }
+            else
+            {
+                writer.WriteString("tax_id", supplier.TaxId);
+            }
+
+            if (supplier.RegistrationNumber is null)
+            {
+                writer.WriteNull("registration_number");
+            }
+            else
+            {
+                writer.WriteString("registration_number", supplier.RegistrationNumber);
+            }
+
+            writer.WriteString("risk_tier", supplier.RiskTier.ToString());
+            writer.WriteEndObject();
+        }
+
+        byte[] hash = SHA256.HashData(buffer.GetBuffer().AsSpan(0, (int)buffer.Length));
+        return Convert.ToHexStringLower(hash);
     }
 }
 
@@ -135,12 +179,16 @@ public sealed class CreateSupplierHandler(
             createdAtUtc: now,
             nextAttemptAtUtc: now.AddSeconds(Math.Max(0, outboxOptions.InitialSyncGraceSeconds)));
 
-        // Persist Supplier, optional IdempotencyKey, and AuditOutboxItem atomically.
+        string idempotencyKey = command.IdempotencyKey!.Trim();
+        string requestHash = CreateSupplierRequestHasher.ComputeHash(candidate);
+
+        // Persist Supplier, IdempotencyKey (with canonical request hash), and AuditOutboxItem atomically.
         // If persistence fails, no supplier is created and the client receives 503.
         CreateSupplierPersistenceResult persisted = await repository.CreateAsync(
             candidate,
             outboxItem,
-            string.IsNullOrWhiteSpace(command.IdempotencyKey) ? null : command.IdempotencyKey.Trim(),
+            idempotencyKey,
+            requestHash,
             cancellationToken);
 
         if (persisted.CreatedFromIdempotency)

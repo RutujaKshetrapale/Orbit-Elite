@@ -134,7 +134,7 @@ public sealed class OutboxEndToEndIntegrationTests
             start,
             start);
 
-        await supScope.Repository.CreateAsync(supplier, outbox, null, CancellationToken.None);
+        await supScope.Repository.CreateAsync(supplier, outbox, null, null, CancellationToken.None);
 
         AuditOutboxRelayService relay = BuildRelay(supScope.Repository, grpcSession.Client, clock);
         OutboxFlushSummary summary = await relay.FlushPendingAsync(CancellationToken.None);
@@ -194,7 +194,7 @@ public sealed class OutboxEndToEndIntegrationTests
             start,
             start);
 
-        await supScope.Repository.CreateAsync(supplier, outbox, null, CancellationToken.None);
+        await supScope.Repository.CreateAsync(supplier, outbox, null, null, CancellationToken.None);
 
         AuditOutboxRelayService relay = BuildRelay(
             supScope.Repository,
@@ -248,7 +248,7 @@ public sealed class OutboxEndToEndIntegrationTests
             start,
             start);
 
-        await supScope.Repository.CreateAsync(supplier, invalidOutbox, null, CancellationToken.None);
+        await supScope.Repository.CreateAsync(supplier, invalidOutbox, null, null, CancellationToken.None);
 
         AuditOutboxRelayService relay = BuildRelay(supScope.Repository, grpcSession.Client, clock);
         OutboxFlushSummary summary = await relay.FlushPendingAsync(CancellationToken.None);
@@ -299,7 +299,12 @@ public sealed class OutboxEndToEndIntegrationTests
             start,
             start.AddSeconds(5));
 
-        await supScope.Repository.CreateAsync(supplier, outbox, "idemp-crash-01", CancellationToken.None);
+        await supScope.Repository.CreateAsync(
+            supplier,
+            outbox,
+            "idemp-crash-01",
+            CreateSupplierRequestHasher.ComputeHash(supplier),
+            CancellationToken.None);
 
         // Simulate worker-1 claiming the outbox item after grace period and crashing before completing
         clock.Advance(TimeSpan.FromSeconds(5));
@@ -379,6 +384,7 @@ public sealed class OutboxEndToEndIntegrationTests
                     "{}",
                     ts,
                     ts),
+                null,
                 null,
                 CancellationToken.None);
         }

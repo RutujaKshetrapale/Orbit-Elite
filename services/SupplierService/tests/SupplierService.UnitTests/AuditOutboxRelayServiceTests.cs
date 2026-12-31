@@ -51,6 +51,7 @@ public sealed class AuditOutboxRelayServiceTests
             Supplier supplier,
             AuditOutboxItem outboxItem,
             string? idempotencyKey,
+            string? requestHash,
             CancellationToken cancellationToken)
             => throw new NotSupportedException();
 
@@ -602,8 +603,8 @@ public sealed class AuditOutboxRelayServiceTests
         private readonly TaskCompletionSource _bothRead = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _readers;
 
-        public Task<CreateSupplierPersistenceResult> CreateAsync(Supplier supplier, AuditOutboxItem outboxItem, string? idempotencyKey, CancellationToken cancellationToken)
-            => inner.CreateAsync(supplier, outboxItem, idempotencyKey, cancellationToken);
+        public Task<CreateSupplierPersistenceResult> CreateAsync(Supplier supplier, AuditOutboxItem outboxItem, string? idempotencyKey, string? requestHash, CancellationToken cancellationToken)
+            => inner.CreateAsync(supplier, outboxItem, idempotencyKey, requestHash, cancellationToken);
 
         public Task<Supplier?> GetByIdAsync(string supplierId, CancellationToken cancellationToken)
             => inner.GetByIdAsync(supplierId, cancellationToken);

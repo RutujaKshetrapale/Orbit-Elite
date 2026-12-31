@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using Amazon.DynamoDBv2;
@@ -8,6 +9,7 @@ using Microsoft.Extensions.Options;
 using Orbit.BuildingBlocks.DynamoDb;
 using Orbit.BuildingBlocks.Errors;
 using SupplierService.Application.Abstractions;
+using SupplierService.Application.Commands;
 using SupplierService.Domain.Entities;
 
 namespace SupplierService.Infrastructure.Persistence;
@@ -21,6 +23,7 @@ public sealed class DynamoDbSupplierRepository(
     private const string OutboxPk = "OUTBOX#AUDIT";
     private const string DeadLetterPk = "OUTBOX#AUDIT#DLQ";
     private const int MaxOutboxQueryPages = 20;
+    private const int MaxTransactionConflictAttempts = 4;
     private const int MaxErrorLength = 512;
     private string TableName => optionsAccessor.Value.TableName;
 
@@ -28,6 +31,7 @@ public sealed class DynamoDbSupplierRepository(
         Supplier supplier,
         AuditOutboxItem outboxItem,
         string? idempotencyKey,
+        string? requestHash,
         CancellationToken cancellationToken)
     {
         Dictionary<string, AttributeValue> supplierItem = MapFromDomain(supplier);
@@ -55,9 +59,14 @@ public sealed class DynamoDbSupplierRepository(
             }
         ];
 
-        if (!string.IsNullOrWhiteSpace(idempotencyKey))
+        string? normalizedKey = string.IsNullOrWhiteSpace(idempotencyKey) ? null : idempotencyKey.Trim();
+        string resolvedHash = string.IsNullOrWhiteSpace(requestHash)
+            ? CreateSupplierRequestHasher.ComputeHash(supplier)
+            : requestHash.Trim();
+
+        if (normalizedKey is not null)
         {
-            string idempPk = BuildIdempotencyPk(idempotencyKey);
+            string idempPk = BuildIdempotencyPk(normalizedKey);
             long ttlEpoch = DateTimeOffset.UtcNow.AddDays(7).ToUnixTimeSeconds();
 
             transactItems.Add(new TransactWriteItem
@@ -71,6 +80,7 @@ public sealed class DynamoDbSupplierRepository(
                         ["SK"] = new AttributeValue { S = "META" },
                         ["supplier_id"] = new AttributeValue { S = supplier.SupplierId },
                         ["audit_event_id"] = new AttributeValue { S = outboxItem.EventId },
+                        ["request_hash"] = new AttributeValue { S = resolvedHash },
                         ["ttl_epoch"] = new AttributeValue { N = ttlEpoch.ToString(CultureInfo.InvariantCulture) }
                     },
                     ConditionExpression = "attribute_not_exists(PK)"
@@ -78,38 +88,51 @@ public sealed class DynamoDbSupplierRepository(
             });
         }
 
-        try
+        for (int attempt = 1; ; attempt++)
         {
-            await dynamoDb.TransactWriteItemsAsync(new TransactWriteItemsRequest
+            try
             {
-                TransactItems = transactItems
-            }, cancellationToken);
+                await dynamoDb.TransactWriteItemsAsync(new TransactWriteItemsRequest
+                {
+                    TransactItems = transactItems
+                }, cancellationToken);
 
-            return new CreateSupplierPersistenceResult(
-                supplier,
-                CreatedFromIdempotency: false,
-                AuditEventId: outboxItem.EventId);
-        }
-        catch (TransactionCanceledException ex) when (!string.IsNullOrWhiteSpace(idempotencyKey))
-        {
-            CreateSupplierPersistenceResult? existing = await TryGetIdempotentSupplierAsync(idempotencyKey, cancellationToken);
-            if (existing is not null)
-            {
-                return existing;
+                return new CreateSupplierPersistenceResult(
+                    supplier,
+                    CreatedFromIdempotency: false,
+                    AuditEventId: outboxItem.EventId);
             }
+            catch (TransactionCanceledException ex) when (normalizedKey is not null)
+            {
+                CreateSupplierPersistenceResult? existing = await TryGetIdempotentSupplierAsync(
+                    normalizedKey,
+                    resolvedHash,
+                    cancellationToken);
 
-            logger.LogWarning(ex, "Supplier creation transaction cancelled for Supplier {SupplierId}", supplier.SupplierId);
-            throw new OrbitConflictException("SUPPLIER_CREATE_CONFLICT", "Supplier creation conflicted with an existing record.", null);
-        }
-        catch (TransactionCanceledException ex)
-        {
-            logger.LogWarning(ex, "Supplier creation transaction cancelled for Supplier {SupplierId}", supplier.SupplierId);
-            throw new OrbitConflictException("SUPPLIER_CREATE_CONFLICT", "Supplier creation conflicted with an existing record.", null);
-        }
-        catch (Exception ex) when (ex is not OrbitException and not OperationCanceledException)
-        {
-            logger.LogError(ex, "DynamoDB error creating Supplier {SupplierId} and outbox item {EventId}", supplier.SupplierId, outboxItem.EventId);
-            throw new OrbitDependencyUnavailableException("PERSISTENCE_UNAVAILABLE", "Unable to persist supplier and audit outbox record.", ex);
+                if (existing is not null)
+                {
+                    return existing;
+                }
+
+                if (attempt < MaxTransactionConflictAttempts && HasTransactionConflict(ex))
+                {
+                    await Task.Delay(GetConflictRetryDelay(attempt), cancellationToken);
+                    continue;
+                }
+
+                logger.LogWarning(ex, "Supplier creation transaction cancelled for Supplier {SupplierId}", supplier.SupplierId);
+                throw new OrbitConflictException("SUPPLIER_CREATE_CONFLICT", "Supplier creation conflicted with an existing record.", null);
+            }
+            catch (TransactionCanceledException ex)
+            {
+                logger.LogWarning(ex, "Supplier creation transaction cancelled for Supplier {SupplierId}", supplier.SupplierId);
+                throw new OrbitConflictException("SUPPLIER_CREATE_CONFLICT", "Supplier creation conflicted with an existing record.", null);
+            }
+            catch (Exception ex) when (ex is not OrbitException and not OperationCanceledException)
+            {
+                logger.LogError(ex, "DynamoDB error creating Supplier {SupplierId} and outbox item {EventId}", supplier.SupplierId, outboxItem.EventId);
+                throw new OrbitDependencyUnavailableException("PERSISTENCE_UNAVAILABLE", "Unable to persist supplier and audit outbox record.", ex);
+            }
         }
     }
 
@@ -463,6 +486,7 @@ public sealed class DynamoDbSupplierRepository(
 
     private async Task<CreateSupplierPersistenceResult?> TryGetIdempotentSupplierAsync(
         string idempotencyKey,
+        string expectedRequestHash,
         CancellationToken cancellationToken)
     {
         GetItemResponse idemp = await dynamoDb.GetItemAsync(new GetItemRequest
@@ -476,9 +500,23 @@ public sealed class DynamoDbSupplierRepository(
             ConsistentRead = true
         }, cancellationToken);
 
-        if (idemp.Item is null || !idemp.Item.TryGetValue("supplier_id", out AttributeValue? supId))
+        if (idemp.Item is null
+            || !idemp.Item.TryGetValue("supplier_id", out AttributeValue? supId)
+            || string.IsNullOrWhiteSpace(supId.S))
         {
             return null;
+        }
+
+        string? storedHash = idemp.Item.TryGetValue("request_hash", out AttributeValue? hashAttr)
+            ? hashAttr.S
+            : null;
+
+        if (string.IsNullOrWhiteSpace(storedHash) || !HashesEqual(storedHash, expectedRequestHash))
+        {
+            throw new OrbitConflictException(
+                "IDEMPOTENCY_KEY_CONFLICT",
+                "The Idempotency-Key has already been used with a different supplier payload.",
+                [new ErrorDetail("Idempotency-Key", "Key already exists with a different request payload.")]);
         }
 
         Supplier? existing = await GetByIdAsync(supId.S, cancellationToken);
@@ -495,6 +533,31 @@ public sealed class DynamoDbSupplierRepository(
             existing,
             CreatedFromIdempotency: true,
             AuditEventId: auditEventId);
+    }
+
+    private static bool HashesEqual(string left, string right)
+    {
+        byte[] leftBytes = Encoding.UTF8.GetBytes(left);
+        byte[] rightBytes = Encoding.UTF8.GetBytes(right);
+        return CryptographicOperations.FixedTimeEquals(leftBytes, rightBytes);
+    }
+
+    private static bool HasTransactionConflict(TransactionCanceledException ex)
+        => ex.CancellationReasons is not null
+            && ex.CancellationReasons.Any(reason =>
+                string.Equals(reason.Code, "TransactionConflict", StringComparison.Ordinal));
+
+    private static TimeSpan GetConflictRetryDelay(int attempt)
+    {
+        int baseMs = attempt switch
+        {
+            1 => 15,
+            2 => 35,
+            _ => 75
+        };
+
+        int jitterMs = RandomNumberGenerator.GetInt32(0, 15);
+        return TimeSpan.FromMilliseconds(baseMs + jitterMs);
     }
 
     private static Dictionary<string, AttributeValue> BuildOutboxKey(string pk, string outboxSk) => new()

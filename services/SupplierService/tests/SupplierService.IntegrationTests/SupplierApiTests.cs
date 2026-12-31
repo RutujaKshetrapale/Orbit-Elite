@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text;
 using Amazon.DynamoDBv2;
 using Amazon.DynamoDBv2.Model;
 using Microsoft.AspNetCore.Hosting;
@@ -12,6 +13,7 @@ using Orbit.BuildingBlocks.Correlation;
 using Orbit.BuildingBlocks.Errors;
 using SupplierService.Api.Contracts;
 using SupplierService.Application.Abstractions;
+using SupplierService.Application.Commands;
 using SupplierService.Domain.Entities;
 using SupplierService.Infrastructure.BackgroundServices;
 using Xunit;
@@ -66,12 +68,14 @@ public sealed class SupplierApiFactory : WebApplicationFactory<Program>
 
     private sealed class InMemorySupplierRepository(SupplierApiFactory owner) : ISupplierRepository
     {
-        private readonly Dictionary<string, (string SupplierId, string EventId)> _idempotency = new(StringComparer.Ordinal);
+        private readonly object _gate = new();
+        private readonly Dictionary<string, (string SupplierId, string EventId, string RequestHash)> _idempotency = new(StringComparer.Ordinal);
 
         public Task<CreateSupplierPersistenceResult> CreateAsync(
             Supplier supplier,
             AuditOutboxItem outboxItem,
             string? idempotencyKey,
+            string? requestHash,
             CancellationToken cancellationToken)
         {
             if (owner.FailNextPersistence)
@@ -82,21 +86,36 @@ public sealed class SupplierApiFactory : WebApplicationFactory<Program>
                     "Unable to persist supplier and audit outbox record.");
             }
 
-            if (!string.IsNullOrWhiteSpace(idempotencyKey) &&
-                _idempotency.TryGetValue(idempotencyKey, out (string SupplierId, string EventId) existingEntry))
-            {
-                Supplier existing = owner.Suppliers.First(s => s.SupplierId == existingEntry.SupplierId);
-                return Task.FromResult(new CreateSupplierPersistenceResult(
-                    existing,
-                    CreatedFromIdempotency: true,
-                    AuditEventId: existingEntry.EventId));
-            }
+            string resolvedHash = string.IsNullOrWhiteSpace(requestHash)
+                ? CreateSupplierRequestHasher.ComputeHash(supplier)
+                : requestHash.Trim();
 
-            owner.Suppliers.Add(supplier);
-            owner.OutboxItems.Add(outboxItem);
-            if (!string.IsNullOrWhiteSpace(idempotencyKey))
+            lock (_gate)
             {
-                _idempotency[idempotencyKey] = (supplier.SupplierId, outboxItem.EventId);
+                if (!string.IsNullOrWhiteSpace(idempotencyKey) &&
+                    _idempotency.TryGetValue(idempotencyKey, out (string SupplierId, string EventId, string RequestHash) existingEntry))
+                {
+                    if (!string.Equals(existingEntry.RequestHash, resolvedHash, StringComparison.Ordinal))
+                    {
+                        throw new OrbitConflictException(
+                            "IDEMPOTENCY_KEY_CONFLICT",
+                            "The Idempotency-Key has already been used with a different supplier payload.",
+                            [new ErrorDetail("Idempotency-Key", "Key already exists with a different request payload.")]);
+                    }
+
+                    Supplier existing = owner.Suppliers.First(s => s.SupplierId == existingEntry.SupplierId);
+                    return Task.FromResult(new CreateSupplierPersistenceResult(
+                        existing,
+                        CreatedFromIdempotency: true,
+                        AuditEventId: existingEntry.EventId));
+                }
+
+                owner.Suppliers.Add(supplier);
+                owner.OutboxItems.Add(outboxItem);
+                if (!string.IsNullOrWhiteSpace(idempotencyKey))
+                {
+                    _idempotency[idempotencyKey] = (supplier.SupplierId, outboxItem.EventId, resolvedHash);
+                }
             }
 
             return Task.FromResult(new CreateSupplierPersistenceResult(
@@ -319,6 +338,7 @@ public sealed class SupplierApiTests(SupplierApiFactory factory) : IClassFixture
     public async Task CreateSupplier_ShouldReturn422_WhenPayloadInvalid()
     {
         using HttpClient client = factory.CreateClient();
+        client.DefaultRequestHeaders.Add(CorrelationIdHeaders.IdempotencyKeyHeader, "idemp-invalid-payload-01");
         CreateSupplierHttpRequest invalid = new("A", "INVALID", null, null, "UNKNOWN");
 
         HttpResponseMessage response = await client.PostAsJsonAsync("/api/v1/suppliers", invalid);
@@ -328,6 +348,227 @@ public sealed class SupplierApiTests(SupplierApiFactory factory) : IClassFixture
         Assert.NotNull(error);
         Assert.Equal("VALIDATION_ERROR", error.Error.Code);
         Assert.NotNull(error.Error.Details);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("short")]
+    public async Task CreateSupplier_ShouldReturn422_WhenIdempotencyKeyMissingOrInvalid(string? key)
+    {
+        using HttpClient client = factory.CreateClient();
+        if (key is not null)
+        {
+            client.DefaultRequestHeaders.Add(CorrelationIdHeaders.IdempotencyKeyHeader, key);
+        }
+
+        HttpResponseMessage response = await client.PostAsJsonAsync(
+            "/api/v1/suppliers",
+            new CreateSupplierHttpRequest("Valid Supplier Co", "US", null, null, "LOW"));
+
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, response.StatusCode);
+        ErrorResponse? error = await response.Content.ReadFromJsonAsync<ErrorResponse>();
+        Assert.NotNull(error);
+        Assert.Equal("VALIDATION_ERROR", error.Error.Code);
+    }
+
+    [Fact]
+    public async Task CreateSupplier_ShouldReturn200Replay_WhenSameKeyAndCanonicalEquivalentJsonFormatting()
+    {
+        using HttpClient client = factory.CreateClient();
+        string key = "idemp-api-replay-01";
+
+        using HttpRequestMessage firstRequest = new(HttpMethod.Post, "/api/v1/suppliers")
+        {
+            Content = new StringContent(
+                """{"legal_name":"Canonical Replay Ltd","country_code":"US","tax_id":null,"registration_number":"REG-77","risk_tier":"MEDIUM"}""",
+                Encoding.UTF8,
+                "application/json")
+        };
+        firstRequest.Headers.Add(CorrelationIdHeaders.IdempotencyKeyHeader, key);
+
+        HttpResponseMessage firstResponse = await client.SendAsync(firstRequest);
+        Assert.Equal(HttpStatusCode.Created, firstResponse.StatusCode);
+        SupplierDto? firstSupplier = await firstResponse.Content.ReadFromJsonAsync<SupplierDto>();
+        Assert.NotNull(firstSupplier);
+
+        using HttpRequestMessage replayRequest = new(HttpMethod.Post, "/api/v1/suppliers")
+        {
+            Content = new StringContent(
+                """
+                {
+                  "risk_tier": "medium",
+                  "registration_number": " REG-77 ",
+                  "country_code": "us",
+                  "legal_name": "  Canonical Replay Ltd  "
+                }
+                """,
+                Encoding.UTF8,
+                "application/json")
+        };
+        replayRequest.Headers.Add(CorrelationIdHeaders.IdempotencyKeyHeader, key);
+
+        HttpResponseMessage replayResponse = await client.SendAsync(replayRequest);
+        Assert.Equal(HttpStatusCode.OK, replayResponse.StatusCode);
+        Assert.Equal("IDEMPOTENT_REPLAY", replayResponse.Headers.GetValues(CorrelationIdHeaders.AuditStatusHeader).Single());
+        SupplierDto? replayedSupplier = await replayResponse.Content.ReadFromJsonAsync<SupplierDto>();
+        Assert.NotNull(replayedSupplier);
+        Assert.Equal(firstSupplier.SupplierId, replayedSupplier.SupplierId);
+        Assert.Single(factory.Suppliers, s => s.SupplierId == firstSupplier.SupplierId);
+    }
+
+    [Theory]
+    [InlineData("Different Legal Name", "US", "TAX-1", "REG-1", "MEDIUM")]
+    [InlineData("Base Conflict Supplier", "GB", "TAX-1", "REG-1", "MEDIUM")]
+    [InlineData("Base Conflict Supplier", "US", "TAX-2", "REG-1", "MEDIUM")]
+    [InlineData("Base Conflict Supplier", "US", "TAX-1", "REG-2", "MEDIUM")]
+    [InlineData("Base Conflict Supplier", "US", "TAX-1", "REG-1", "HIGH")]
+    public async Task CreateSupplier_ShouldReturn409_WhenIdempotencyKeyReusedWithDifferentPayload(
+        string legalName,
+        string countryCode,
+        string? taxId,
+        string? registrationNumber,
+        string riskTier)
+    {
+        using HttpClient client = factory.CreateClient();
+        string key = $"idemp-api-conflict-{Guid.NewGuid():N}";
+
+        using HttpRequestMessage firstRequest = new(HttpMethod.Post, "/api/v1/suppliers")
+        {
+            Content = JsonContent.Create(new CreateSupplierHttpRequest(
+                "Base Conflict Supplier",
+                "US",
+                "TAX-1",
+                "REG-1",
+                "MEDIUM"))
+        };
+        firstRequest.Headers.Add(CorrelationIdHeaders.IdempotencyKeyHeader, key);
+
+        HttpResponseMessage firstResponse = await client.SendAsync(firstRequest);
+        Assert.Equal(HttpStatusCode.Created, firstResponse.StatusCode);
+        SupplierDto? original = await firstResponse.Content.ReadFromJsonAsync<SupplierDto>();
+        Assert.NotNull(original);
+
+        using HttpRequestMessage conflictingRequest = new(HttpMethod.Post, "/api/v1/suppliers")
+        {
+            Content = JsonContent.Create(new CreateSupplierHttpRequest(
+                legalName,
+                countryCode,
+                taxId,
+                registrationNumber,
+                riskTier))
+        };
+        conflictingRequest.Headers.Add(CorrelationIdHeaders.IdempotencyKeyHeader, key);
+
+        HttpResponseMessage conflictResponse = await client.SendAsync(conflictingRequest);
+        Assert.Equal(HttpStatusCode.Conflict, conflictResponse.StatusCode);
+
+        ErrorResponse? error = await conflictResponse.Content.ReadFromJsonAsync<ErrorResponse>();
+        Assert.NotNull(error);
+        Assert.Equal("IDEMPOTENCY_KEY_CONFLICT", error.Error.Code);
+        Assert.Single(factory.Suppliers, s => s.SupplierId == original.SupplierId);
+        Assert.DoesNotContain(factory.Suppliers, s =>
+            s.SupplierId != original.SupplierId &&
+            s.LegalName == legalName &&
+            s.CountryCode == countryCode &&
+            s.TaxId == taxId &&
+            s.RegistrationNumber == registrationNumber);
+    }
+
+    [Fact]
+    public async Task CreateSupplier_ShouldCreateIndependentSuppliers_WhenDifferentKeysUsedWithIdenticalPayloads()
+    {
+        using HttpClient client = factory.CreateClient();
+        CreateSupplierHttpRequest payload = new("Twin Payload Corp", "CA", "CA-99", "REG-CA", "LOW");
+
+        using HttpRequestMessage req1 = new(HttpMethod.Post, "/api/v1/suppliers")
+        {
+            Content = JsonContent.Create(payload)
+        };
+        req1.Headers.Add(CorrelationIdHeaders.IdempotencyKeyHeader, "idemp-twin-key-01");
+
+        using HttpRequestMessage req2 = new(HttpMethod.Post, "/api/v1/suppliers")
+        {
+            Content = JsonContent.Create(payload)
+        };
+        req2.Headers.Add(CorrelationIdHeaders.IdempotencyKeyHeader, "idemp-twin-key-02");
+
+        HttpResponseMessage resp1 = await client.SendAsync(req1);
+        HttpResponseMessage resp2 = await client.SendAsync(req2);
+
+        Assert.Equal(HttpStatusCode.Created, resp1.StatusCode);
+        Assert.Equal(HttpStatusCode.Created, resp2.StatusCode);
+
+        SupplierDto? s1 = await resp1.Content.ReadFromJsonAsync<SupplierDto>();
+        SupplierDto? s2 = await resp2.Content.ReadFromJsonAsync<SupplierDto>();
+        Assert.NotNull(s1);
+        Assert.NotNull(s2);
+        Assert.NotEqual(s1.SupplierId, s2.SupplierId);
+    }
+
+    [Fact]
+    public async Task CreateSupplier_ShouldDeduplicateConcurrentSameKeySamePayloadRequests()
+    {
+        using HttpClient client = factory.CreateClient();
+        string key = $"idemp-api-conc-same-{Guid.NewGuid():N}";
+        CreateSupplierHttpRequest payload = new("Concurrent API Ltd", "DE", "DE-55", "REG-55", "LOW");
+
+        Task<HttpResponseMessage>[] tasks = Enumerable.Range(0, 4)
+            .Select(_ =>
+            {
+                HttpRequestMessage req = new(HttpMethod.Post, "/api/v1/suppliers")
+                {
+                    Content = JsonContent.Create(payload)
+                };
+                req.Headers.Add(CorrelationIdHeaders.IdempotencyKeyHeader, key);
+                return client.SendAsync(req);
+            })
+            .ToArray();
+
+        HttpResponseMessage[] responses = await Task.WhenAll(tasks);
+
+        Assert.Equal(1, responses.Count(r => r.StatusCode == HttpStatusCode.Created));
+        Assert.Equal(3, responses.Count(r => r.StatusCode == HttpStatusCode.OK));
+
+        SupplierDto?[] suppliers = await Task.WhenAll(responses.Select(r => r.Content.ReadFromJsonAsync<SupplierDto>()));
+        Assert.All(suppliers, s => Assert.NotNull(s));
+        string expectedId = suppliers[0]!.SupplierId;
+        Assert.All(suppliers, s => Assert.Equal(expectedId, s!.SupplierId));
+        Assert.Single(factory.Suppliers, s => s.SupplierId == expectedId);
+    }
+
+    [Fact]
+    public async Task CreateSupplier_ShouldReturn409OnConcurrentConflictingPayloads()
+    {
+        using HttpClient client = factory.CreateClient();
+        string key = $"idemp-api-conc-conflict-{Guid.NewGuid():N}";
+
+        using HttpRequestMessage reqA = new(HttpMethod.Post, "/api/v1/suppliers")
+        {
+            Content = JsonContent.Create(new CreateSupplierHttpRequest("Concurrent Alpha", "US", "TAX-A", null, "LOW"))
+        };
+        reqA.Headers.Add(CorrelationIdHeaders.IdempotencyKeyHeader, key);
+
+        using HttpRequestMessage reqB = new(HttpMethod.Post, "/api/v1/suppliers")
+        {
+            Content = JsonContent.Create(new CreateSupplierHttpRequest("Concurrent Beta", "GB", "TAX-B", null, "HIGH"))
+        };
+        reqB.Headers.Add(CorrelationIdHeaders.IdempotencyKeyHeader, key);
+
+        HttpResponseMessage[] responses = await Task.WhenAll(client.SendAsync(reqA), client.SendAsync(reqB));
+
+        Assert.Equal(1, responses.Count(r => r.StatusCode == HttpStatusCode.Created));
+        Assert.Equal(1, responses.Count(r => r.StatusCode == HttpStatusCode.Conflict));
+
+        HttpResponseMessage winnerResp = responses.Single(r => r.StatusCode == HttpStatusCode.Created);
+        HttpResponseMessage conflictResp = responses.Single(r => r.StatusCode == HttpStatusCode.Conflict);
+
+        SupplierDto? winner = await winnerResp.Content.ReadFromJsonAsync<SupplierDto>();
+        ErrorResponse? conflict = await conflictResp.Content.ReadFromJsonAsync<ErrorResponse>();
+        Assert.NotNull(winner);
+        Assert.NotNull(conflict);
+        Assert.Equal("IDEMPOTENCY_KEY_CONFLICT", conflict.Error.Code);
+        Assert.Single(factory.Suppliers, s => s.SupplierId == winner.SupplierId);
     }
 
     [Fact]
