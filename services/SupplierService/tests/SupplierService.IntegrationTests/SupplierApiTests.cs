@@ -681,7 +681,12 @@ public sealed class SupplierApiTests(SupplierApiFactory factory) : IClassFixture
 
         using HttpResponseMessage response = await client.SendAsync(request);
 
-        Assert.False(response.Headers.Contains("Access-Control-Allow-Headers"));
+        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
+
+        HashSet<string> allowedHeaders = ParseHeaderTokens(response, "Access-Control-Allow-Headers");
+        Assert.Contains("Content-Type", allowedHeaders);
+        Assert.DoesNotContain("x-unconfigured-header", allowedHeaders);
+        Assert.DoesNotContain("*", allowedHeaders);
     }
 
     private static HashSet<string> ParseHeaderTokens(HttpResponseMessage response, string headerName)
