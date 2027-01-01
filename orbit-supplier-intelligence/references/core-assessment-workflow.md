@@ -42,7 +42,7 @@ Execution proceeds strictly in this eight-phase order (translating the 11 user-f
 
 ### 1.4 Pre-Phase Intake Gate (Role 1 — Setup, Context Checks, and Stop/Clarification Conditions)
 
-Before Phase 1 begins, Role 1 initializes the session workspace and checks baseline inputs:
+Before Phase 1 begins, Role 1 initializes the session workspace and checks baseline inputs (governed by Section B of [validation-and-consistency-rules.md](validation-and-consistency-rules.md)):
 
 - **Inputs Accepted:** Buyer request, `assessment_type` (`INITIAL_ONBOARDING`, `ANNUAL_RENEWAL`, `BANK_CHANGE`, `AD_HOC_REVIEW`), `evaluation_date` (`YYYY-MM-DD`), optional buyer-declared supplier identity/tier (`AssessmentContext`), buyer policy payload, and supplier document inputs.
 - **Session Initialization (`AssessmentPlan` & `DocumentManifest`):**
@@ -158,6 +158,7 @@ Before Phase 1 begins, Role 1 initializes the session workspace and checks basel
   - `InjectionAlert` list (if any)
   - Document readability / `PROCESSING_FAILED` notice (if `UNREADABLE`)
 - **Validation Checkpoint (Role 2 → Role 3):**
+  - Enforce the Role 2 evidence provenance, legibility, confidence, and prompt-injection checks in Section C of [validation-and-consistency-rules.md](validation-and-consistency-rules.md).
   - Every item in `DocumentManifest` has either a `DocumentClassification` + `ExtractedFieldSet` or an explicit `UNREADABLE` record with `unreadable_reason`.
   - Every extracted field has `doc_ref`, `location_ref` (or `location_unavailable`), `verbatim_excerpt`, `confidence`, and `legibility_status`.
   - Zero cross-document judgments or policy rulings appear in Role 2 outputs.
@@ -200,6 +201,7 @@ Before Phase 1 begins, Role 1 initializes the session workspace and checks basel
   - `CrossDocumentComparisonMatrix`
   - `VerificationDiscrepancies`
 - **Validation Checkpoint (Role 3 → Pass 4b):**
+  - Enforce the Role 3 Register, normalization, epistemic-status, cross-document comparison, and temporal-check rules in Section C of [validation-and-consistency-rules.md](validation-and-consistency-rules.md).
   - Every `EvidenceRegister` item retains original `extracted_value` alongside `normalized_value` and valid `epistemic_status`.
   - No ambiguous entity names or non-comparable address roles were silently merged.
   - Confirmed `EXPIRED_AS_OF_EVAL_DATE` flags appear only when both `evaluation_date` and `HIGH`-confidence extracted dates exist.
@@ -273,6 +275,7 @@ Before Phase 1 begins, Role 1 initializes the session workspace and checks basel
   - Final `PolicyAmbiguityReport`
   - `MissingEvidenceReport`
 - **Validation Checkpoint (Pass 5b → Coordinator Gate):**
+  - Enforce the policy evaluation, `PARTIALLY_SATISFIED`, `NOT_EVALUABLE`, and missing-evidence separation checks in Section D of [validation-and-consistency-rules.md](validation-and-consistency-rules.md).
   - Every rule in `PolicyCriteriaCatalog` has exactly one of the seven approved `rule_status` values (or `NO_BUYER_POLICY_SUPPLIED` notice).
   - Zero mandatory rules with `PARTIALLY_SATISFIED` are marked passed.
   - All `UNMET_MISSING_EVIDENCE` rules match entries in `MissingEvidenceReport`.
@@ -299,6 +302,7 @@ Before Phase 1 begins, Role 1 initializes the session workspace and checks basel
   - `CoordinatorGateValidationStatus` (`PASS` or `ESCALATED_WITH_CONFLICTS`)
   - Validated structured findings handoff package for Role 6
 - **Validation Checkpoint (Coordinator Gate → Role 6):**
+  - Execute the risk/investigation, six-artifact cross-consistency, failure-handling, and Coordinator pre-release checks (`VAL-01`–`VAL-11`) in Sections E, F, H, and I of [validation-and-consistency-rules.md](validation-and-consistency-rules.md).
   - Zero orphan IDs, zero ungrounded findings, and all inter-role conflicts logged in `ConflictResolutionLog`.
 - **Handoff:** Deliver the validated structured findings handoff package to **Phase 8 (Role 6)**.
 
@@ -344,6 +348,7 @@ Before Phase 1 begins, Role 1 initializes the session workspace and checks basel
      5. `risk_findings`
      6. `policy_comparison` (including `PolicyAmbiguityReport` / `NOT_EVALUABLE` or `NO_BUYER_POLICY_SUPPLIED` notices)
   3. **Final Consistency & Authority Audit:**
+     - Execute the six-artifact consistency, final outcome precedence, 7-gate `ELIGIBLE_FOR_APPROVAL`, and pre-release checks (`VAL-11`–`VAL-13`) in Sections F, G, H, and I of [validation-and-consistency-rules.md](validation-and-consistency-rules.md).
      - Recompute and verify exact agreement across `summary_counts` (`documents_received`, `documents_processed`, `evidence_items`, `missing_evidence_items`, `risk_findings_by_severity`, `policy_rules_evaluated`, `policy_rules_not_evaluable`) and all cited IDs (`doc_ref`, `evidence_id`, `gap_id`, `finding_id`, `rule_id`).
      - Confirm explicit statements that:
        - `recommended_outcome` is **not** an autonomous approval, rejection, onboarding commitment, payment authorization, or ERP update (`is_autonomous_decision: false`);

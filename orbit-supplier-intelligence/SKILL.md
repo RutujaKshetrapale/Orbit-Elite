@@ -5,7 +5,12 @@ description: Standalone supplier-documentation due diligence and policy-alignmen
 
 # ORBIT Supplier Intelligence
 
-> **Implementation Status (Foundation Only):** This directory establishes the standalone skill foundation and operational contract for **ORBIT Supplier Intelligence**. Document extraction engines, PDF/DOCX parsers, OCR/vision processing, full six-role execution prompts, and benchmark validation (`AC-01`–`AC-12` in the authoritative product specification) have **not** yet been implemented or tested.
+> **Implementation Status:** This directory establishes the standalone skill foundation, operational contract, and sequential assessment workflow for **ORBIT Supplier Intelligence** (detailed in [references/core-assessment-workflow.md](references/core-assessment-workflow.md)). Current status by area:
+> - **Standalone skill foundation and operational workflow documentation:** Implemented.
+> - **Six logical roles and eight sequential execution phases:** Documented in [references/core-assessment-workflow.md](references/core-assessment-workflow.md), not runtime-tested.
+> - **Automated PDF/DOCX parsing, OCR/vision processing, and document extraction engines:** Not implemented or verified.
+> - **Agensi runtime compatibility and capabilities (`A-01`–`A-07`):** Not verified (see [references/runtime-assumptions.md](references/runtime-assumptions.md)).
+> - **Functional acceptance criteria (`AC-01`–`AC-12` in `PRODUCT_SPECIFICATION.md`) and end-to-end benchmark validation:** Not yet tested.
 
 ## 1. Product Purpose and Intended Users
 
@@ -67,7 +72,9 @@ Every completed assessment produces **six coordinated outputs** (structured Mark
 5. **Risk Findings (`risk_findings`):** Structured findings separating `risk_severity` (`Critical`–`Informational`), `evidence_confidence` (`HIGH`, `MEDIUM`, `LOW`, `UNVERIFIABLE`), and `policy_compliance_status`, linked to deterministic escalation triggers.
 6. **Policy Comparison (`policy_comparison`):** Rule-by-rule evaluation of every buyer criterion across the seven controlled rule statuses, plus any `PolicyAmbiguityReport` / `NOT_EVALUABLE` notices.
 
-See [references/output-contracts.md](references/output-contracts.md) for output contract details and [examples/sample-output-packet.json](examples/sample-output-packet.json) for a representative illustrative schema example.
+Execute deterministic outcome precedence over validated findings and verify cross-artifact consistency against [references/validation-and-consistency-rules.md](references/validation-and-consistency-rules.md) before finalizing outputs.
+
+See [references/output-contracts.md](references/output-contracts.md) for output contract details, [references/validation-and-consistency-rules.md](references/validation-and-consistency-rules.md) for the input, evidence, policy, and final-output consistency rules, and [examples/sample-output-packet.json](examples/sample-output-packet.json) for a representative illustrative schema example.
 
 ---
 
@@ -162,6 +169,7 @@ Because Agensi runtime capabilities have not yet been verified or benchmarked fo
 ## 10. Supporting References and Examples
 
 - [references/core-assessment-workflow.md](references/core-assessment-workflow.md) — Operational eight-phase assessment workflow (`Pass 5a → Role 6`), phase inputs/outputs, validation checkpoints, and clarification/fallback rules.
+- [references/validation-and-consistency-rules.md](references/validation-and-consistency-rules.md) — Input, evidence, policy, risk, six-artifact cross-consistency, and final-outcome validation framework.
 - [references/taxonomies-and-precedence.md](references/taxonomies-and-precedence.md) — Controlled vocabularies, epistemic classification, seven rule statuses, risk levels, and outcome precedence summary.
 - [references/output-contracts.md](references/output-contracts.md) — Structural contracts and traceability requirements for the six assessment outputs.
 - [references/runtime-assumptions.md](references/runtime-assumptions.md) — Agensi runtime capability verification checklist (`A-01`–`A-07`), fallback behaviors, and ORBIT-ELITE isolation boundaries.
