@@ -44,6 +44,8 @@
   },
   "supplier_assessment_report": {
     "assessment_id": "ASM-20270101-001",
+    "recommended_outcome": "HUMAN_REVIEW_REQUIRED",
+    "is_autonomous_decision": false,
     "scope_disclaimer": "Documentary consistency and buyer-policy alignment review only; does not establish forensic document authenticity or external registry verification.",
     "document_inventory": [
       {
@@ -64,6 +66,113 @@
         "document_type": "INSURANCE_CERTIFICATE",
         "legibility_status": "LEGIBLE"
       }
+    ],
+    "cross_document_comparison_summary": {
+      "discrepancies": [
+        {
+          "finding_id": "RSK-001",
+          "comparison_result": "CONTRADICTS",
+          "subject": "Bank account holder versus registered legal entity name",
+          "evidence_a": {
+            "evidence_id": "EVD-001",
+            "doc_ref": "DOC-01",
+            "filename": "cert_of_incorp.txt",
+            "location_ref": "Lines 1-1",
+            "value": "Acme Precision Components Ltd."
+          },
+          "evidence_b": {
+            "evidence_id": "EVD-004",
+            "doc_ref": "DOC-02",
+            "filename": "acme_bank_letter.txt",
+            "location_ref": "Lines 1-1",
+            "value": "Acme Trading Holdings Ltd."
+          },
+          "requires_human_review": true,
+          "summary": "Bank Verification (DOC-02, Lines 1-1, EVD-004) lists 'Acme Trading Holdings Ltd.', contradicting Company Registration (DOC-01, Lines 1-1, EVD-001) 'Acme Precision Components Ltd.'."
+        }
+      ],
+      "corroborations": [
+        {
+          "comparison_result": "CORROBORATES",
+          "subject": "Insured entity name matches registered legal entity name",
+          "evidence_ids": ["EVD-001", "EVD-005"],
+          "locations": [
+            "DOC-01 (cert_of_incorp.txt, Lines 1-1)",
+            "DOC-03 (acme_coi.txt, Lines 1-1)"
+          ]
+        }
+      ],
+      "temporal_checks": [
+        {
+          "finding_id": "RSK-002",
+          "comparison_result": "EXPIRED_AS_OF_EVAL_DATE",
+          "evidence_id": "EVD-007",
+          "location": "DOC-03 (acme_coi.txt, Lines 4-4)",
+          "extracted_expiry_date": "2026-12-15",
+          "evaluation_date": "2027-01-01",
+          "requires_human_review": true
+        }
+      ]
+    },
+    "policy_compliance_summary": {
+      "total_rules": 5,
+      "rules_evaluated": 4,
+      "rules_not_evaluable": 1,
+      "by_status": {
+        "SATISFIED": ["POL-01"],
+        "FAILED_CONTRADICTION": ["POL-02"],
+        "FAILED_EXPIRED": ["POL-04"],
+        "UNMET_MISSING_EVIDENCE": ["POL-03"],
+        "NOT_EVALUABLE": ["POL-05"]
+      },
+      "summary": "Of 5 buyer-supplied rules, POL-01 is SATISFIED; POL-02 (FAILED_CONTRADICTION) and POL-04 (FAILED_EXPIRED) failed under REVIEW_REQUIRED; POL-03 is UNMET_MISSING_EVIDENCE under RESUBMISSION_REQUIRED; and POL-05 is NOT_EVALUABLE (AMBIGUOUS_POLICY)."
+    },
+    "risk_summary": {
+      "total_findings": 5,
+      "by_severity": {
+        "Critical": 0,
+        "High": 3,
+        "Medium": 1,
+        "Low": 0,
+        "Informational": 1
+      },
+      "by_category": {
+        "CROSS_DOCUMENT_CONTRADICTION": {
+          "count": 1,
+          "finding_ids": ["RSK-001"]
+        },
+        "EXPIRED_EVIDENCE": {
+          "count": 1,
+          "finding_ids": ["RSK-002"]
+        },
+        "MISSING_EVIDENCE": {
+          "count": 1,
+          "finding_ids": ["RSK-003"]
+        },
+        "POLICY_AMBIGUITY": {
+          "count": 1,
+          "finding_ids": ["RSK-004"]
+        },
+        "SCOPE_BOUNDARY_NOTE": {
+          "count": 1,
+          "finding_ids": ["RSK-005"]
+        }
+      }
+    },
+    "outcome_rationale": {
+      "recommended_outcome": "HUMAN_REVIEW_REQUIRED",
+      "precedence_evaluated": [
+        "Precedence 1 (BLOCKED_BY_POLICY): Not triggered; the only BLOCKING rule (POL-01) is SATISFIED.",
+        "Precedence 2 (HUMAN_REVIEW_REQUIRED): Triggered by unresolved contradiction RSK-001 (POL-02 FAILED_CONTRADICTION), expired REVIEW_REQUIRED rule RSK-002 (POL-04 FAILED_EXPIRED), and ambiguous policy clause RSK-004 (POL-05 NOT_EVALUABLE AMBIGUOUS_POLICY).",
+        "Precedence 3 (ADDITIONAL_EVIDENCE_REQUIRED): Applies to missing mandatory Tax Certificate RSK-003 (POL-03 UNMET_MISSING_EVIDENCE with RESUBMISSION_ALLOWED), but is strictly overridden by Precedence 2 (HUMAN_REVIEW_REQUIRED).",
+        "Precedence 4 (ELIGIBLE_FOR_APPROVAL): Blocked by Precedence 2 and Precedence 3 conditions."
+      ]
+    },
+    "assumptions_and_limitations": [
+      "Documentary review only: assesses internal consistency across submitted files and alignment with buyer-supplied policy criteria; does not authenticate documents or guarantee legal compliance.",
+      "External registry, tax-authority, sanctions, and bank-account ownership checks were not performed.",
+      "This sample output packet is a synthetic illustrative example only and does not represent a verified runtime execution.",
+      "No autonomous approval or rejection decision is issued (is_autonomous_decision: false); final onboarding decisions rest with an authorized human reviewer."
     ],
     "execution_sequence_followed": "Pass 5a -> Pass 4a -> Role 2 -> Role 3 -> Pass 4b -> Pass 5b -> Coordinator Gate -> Role 6"
   },

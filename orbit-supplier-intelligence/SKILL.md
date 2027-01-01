@@ -92,6 +92,8 @@ Execution proceeds strictly in this order:
 
 `Pass 5a → Pass 4a → Role 2 → Role 3 → Pass 4b → Pass 5b → Coordinator Gate → Role 6`
 
+For the full phase-by-phase operational instructions—including intake handling for missing buyer policy or `evaluation_date`, handoff artifacts, inter-phase validation checkpoints, and fallback rules—see [references/core-assessment-workflow.md](references/core-assessment-workflow.md).
+
 1. **Pass 5a (Role 5):** Decompose buyer policy into `PolicyCriteriaCatalog` and preliminary `PolicyAmbiguityReport`.
 2. **Pass 4a (Role 4):** Build `ComplianceInvestigationPlan` from `PolicyCriteriaCatalog` and `AssessmentContext`.
 3. **Role 2:** Classify and extract single-document facts (`DocumentClassification`, `ExtractedFieldSet`, `InjectionAlert`).
@@ -159,6 +161,7 @@ Because Agensi runtime capabilities have not yet been verified or benchmarked fo
 
 ## 10. Supporting References and Examples
 
+- [references/core-assessment-workflow.md](references/core-assessment-workflow.md) — Operational eight-phase assessment workflow (`Pass 5a → Role 6`), phase inputs/outputs, validation checkpoints, and clarification/fallback rules.
 - [references/taxonomies-and-precedence.md](references/taxonomies-and-precedence.md) — Controlled vocabularies, epistemic classification, seven rule statuses, risk levels, and outcome precedence summary.
 - [references/output-contracts.md](references/output-contracts.md) — Structural contracts and traceability requirements for the six assessment outputs.
 - [references/runtime-assumptions.md](references/runtime-assumptions.md) — Agensi runtime capability verification checklist (`A-01`–`A-07`), fallback behaviors, and ORBIT-ELITE isolation boundaries.
