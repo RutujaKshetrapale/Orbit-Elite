@@ -175,3 +175,4 @@ Because Agensi runtime capabilities have not yet been verified or benchmarked fo
 - [references/runtime-assumptions.md](references/runtime-assumptions.md) — Agensi runtime capability verification checklist (`A-01`–`A-07`), fallback behaviors, and ORBIT-ELITE isolation boundaries.
 - [examples/sample-buyer-request.md](examples/sample-buyer-request.md) — Illustrative buyer intake context, policy criteria, and synthetic supplier document snippets.
 - [examples/sample-output-packet.json](examples/sample-output-packet.json) — Illustrative six-artifact JSON packet (synthetic schema example, not a live run).
+- [tests/acceptance-test-plan.md](tests/acceptance-test-plan.md) — Standalone acceptance and boundary test plan (`ORBIT-TC-01`–`ORBIT-TC-10`, `ORBIT-EDGE-01`–`ORBIT-EDGE-12`, and `AC-01`–`AC-12` traceability; `NOT_TESTED` in Agensi runtime).

@@ -59,7 +59,12 @@ Executed across **Phase 3 (Role 2)** and **Phase 4 (Role 3)**.
 4. **Raw vs. Normalized Value Preservation:**
    - Both `extracted_value` (plus short `verbatim_excerpt`) and `normalized_value` must be preserved intact. Normalization (case, whitespace, punctuation, ID separators, ISO dates, currency) must never overwrite `extracted_value`.
 5. **Confidence & Legibility Classifications:**
-   - `confidence` must use only `HIGH`, `MEDIUM`, `LOW`, or `UNREADABLE` (or `N/A` / `UNVERIFIABLE` for uncorroborated claims/assumptions).
+   - Extraction `confidence` in `evidence_register` must use strictly the authoritative four-value taxonomy: `HIGH`, `MEDIUM`, `LOW`, or `UNREADABLE` (do **not** add `N/A`, `UNVERIFIABLE`, or other extraction-confidence values).
+   - Preserve the strict distinction across the three related dimensions:
+     - `confidence`: extraction/readability confidence on documentary extractions (`HIGH`, `MEDIUM`, `LOW`, `UNREADABLE`).
+     - `evidence_confidence`: finding-level confidence dimension in `risk_findings` and `missing_evidence_report` (`HIGH`, `MEDIUM`, `LOW`, `UNVERIFIABLE`).
+     - `epistemic_status`: whether an item is extracted, a low-confidence extraction, an unverified claim, or an assumption requiring confirmation.
+   - For uncorroborated claims (`UNVERIFIED_CLAIM`) and assumptions (`ASSUMPTION_REQUIRING_CONFIRMATION`), retain their appropriate `epistemic_status` (and `evidence_confidence: UNVERIFIABLE` at the finding level) and never treat them as documentary evidence satisfying mandatory requirements. Because the existing output contract does not fully define how the `confidence` field itself is represented for non-extracted claims/assumptions, treat that field representation as an **unresolved contract ambiguity requiring human review** rather than inventing a new `confidence` value or altering the authoritative taxonomy.
    - `legibility_status` must use only `LEGIBLE`, `DEGRADED_PARTIAL`, or `UNREADABLE` (with `unreadable_reason`: `OCR_UNAVAILABLE`, `BLURRED_SCAN`, `CORRUPTED_FILE`, `PASSWORD_PROTECTED`, or `UNSUPPORTED_FORMAT`).
    - `MEDIUM`/`LOW` confidence or `DEGRADED_PARTIAL` on mandatory, policy-relevant, decision-critical, or buyer-designated review evidence cannot satisfy mandatory criteria and must trigger `HUMAN_REVIEW_REQUIRED`.
 6. **Epistemic Status Validation:**
