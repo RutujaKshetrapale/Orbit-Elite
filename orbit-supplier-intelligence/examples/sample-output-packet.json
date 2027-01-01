@@ -1,0 +1,299 @@
+{
+  "_example_notice": "Synthetic illustrative schema example only; not produced by a live runtime execution.",
+  "human_review_summary": {
+    "assessment_id": "ASM-20270101-001",
+    "product": "ORBIT Supplier Intelligence",
+    "evaluation_date": "2027-01-01",
+    "assessment_type": "INITIAL_ONBOARDING",
+    "supplier_declared": {
+      "legal_name": "Acme Precision Components Ltd.",
+      "country": "GB",
+      "tax_id": "GB123456789"
+    },
+    "recommended_outcome": "HUMAN_REVIEW_REQUIRED",
+    "is_autonomous_decision": false,
+    "outcome_rationale": [
+      "Precedence 1 (BLOCKED_BY_POLICY): Not triggered (no BLOCKING rule confirmed failed).",
+      "Precedence 2 (HUMAN_REVIEW_REQUIRED): Triggered — overrides co-occurring missing/expired evidence (Precedence 3).",
+      "POL-02 (Bank Account Verification): Contradiction detected between entity name on Bank Letter ('Acme Trading Holdings Ltd.') and Company Registration ('Acme Precision Components Ltd.').",
+      "POL-04 (Public Liability Insurance): Certificate expired on 2026-12-15 prior to evaluation_date 2027-01-01 (REVIEW_REQUIRED).",
+      "POL-05 (Cyber Coverage Clause): Marked NOT_EVALUABLE (AMBIGUOUS_POLICY) due to missing minimum threshold and certificate type.",
+      "POL-03 (Tax Registration): Missing mandatory TAX_CERTIFICATE (listed in missing_evidence_report)."
+    ],
+    "summary_counts": {
+      "documents_received": 3,
+      "documents_processed": 3,
+      "evidence_items": 7,
+      "missing_evidence_items": 1,
+      "risk_findings_by_severity": {
+        "Critical": 0,
+        "High": 3,
+        "Medium": 1,
+        "Low": 0,
+        "Informational": 1
+      },
+      "policy_rules_evaluated": 4,
+      "policy_rules_not_evaluable": 1
+    },
+    "reviewer_action_checklist": [
+      "Verify whether 'Acme Trading Holdings Ltd.' is an authorized parent/treasury entity or an entity mismatch.",
+      "Request renewed Public Liability Insurance certificate valid past 2027-01-01.",
+      "Request official VAT/Tax Registration Certificate issued to Acme Precision Components Ltd.",
+      "Clarify buyer policy clause 5 regarding minimum cyber coverage threshold and required proof."
+    ]
+  },
+  "supplier_assessment_report": {
+    "assessment_id": "ASM-20270101-001",
+    "scope_disclaimer": "Documentary consistency and buyer-policy alignment review only; does not establish forensic document authenticity or external registry verification.",
+    "document_inventory": [
+      {
+        "doc_ref": "DOC-01",
+        "filename": "cert_of_incorp.txt",
+        "document_type": "COMPANY_REGISTRATION",
+        "legibility_status": "LEGIBLE"
+      },
+      {
+        "doc_ref": "DOC-02",
+        "filename": "acme_bank_letter.txt",
+        "document_type": "BANK_VERIFICATION",
+        "legibility_status": "LEGIBLE"
+      },
+      {
+        "doc_ref": "DOC-03",
+        "filename": "acme_coi.txt",
+        "document_type": "INSURANCE_CERTIFICATE",
+        "legibility_status": "LEGIBLE"
+      }
+    ],
+    "execution_sequence_followed": "Pass 5a -> Pass 4a -> Role 2 -> Role 3 -> Pass 4b -> Pass 5b -> Coordinator Gate -> Role 6"
+  },
+  "evidence_register": [
+    {
+      "evidence_id": "EVD-001",
+      "doc_ref": "DOC-01",
+      "filename": "cert_of_incorp.txt",
+      "document_type": "COMPANY_REGISTRATION",
+      "field_name": "legal_entity_name",
+      "extracted_value": "Acme Precision Components Ltd.",
+      "normalized_value": "acme precision components",
+      "location_ref": "Lines 1-1",
+      "verbatim_excerpt": "Company Name: Acme Precision Components Ltd.",
+      "confidence": "HIGH",
+      "legibility_status": "LEGIBLE",
+      "epistemic_status": "EXTRACTED_FROM_DOCUMENT"
+    },
+    {
+      "evidence_id": "EVD-002",
+      "doc_ref": "DOC-01",
+      "filename": "cert_of_incorp.txt",
+      "document_type": "COMPANY_REGISTRATION",
+      "field_name": "registration_number",
+      "extracted_value": "10293847",
+      "normalized_value": "10293847",
+      "location_ref": "Lines 2-2",
+      "verbatim_excerpt": "Registration Number: 10293847",
+      "confidence": "HIGH",
+      "legibility_status": "LEGIBLE",
+      "epistemic_status": "EXTRACTED_FROM_DOCUMENT"
+    },
+    {
+      "evidence_id": "EVD-003",
+      "doc_ref": "DOC-01",
+      "filename": "cert_of_incorp.txt",
+      "document_type": "COMPANY_REGISTRATION",
+      "field_name": "jurisdiction",
+      "extracted_value": "United Kingdom",
+      "normalized_value": "GB",
+      "location_ref": "Lines 3-3",
+      "verbatim_excerpt": "Jurisdiction: United Kingdom",
+      "confidence": "HIGH",
+      "legibility_status": "LEGIBLE",
+      "epistemic_status": "EXTRACTED_FROM_DOCUMENT"
+    },
+    {
+      "evidence_id": "EVD-004",
+      "doc_ref": "DOC-02",
+      "filename": "acme_bank_letter.txt",
+      "document_type": "BANK_VERIFICATION",
+      "field_name": "bank_account_holder",
+      "extracted_value": "Acme Trading Holdings Ltd.",
+      "normalized_value": "acme trading holdings",
+      "location_ref": "Lines 1-1",
+      "verbatim_excerpt": "Account Holder Name: Acme Trading Holdings Ltd.",
+      "confidence": "HIGH",
+      "legibility_status": "LEGIBLE",
+      "epistemic_status": "EXTRACTED_FROM_DOCUMENT"
+    },
+    {
+      "evidence_id": "EVD-005",
+      "doc_ref": "DOC-03",
+      "filename": "acme_coi.txt",
+      "document_type": "INSURANCE_CERTIFICATE",
+      "field_name": "insured_entity_name",
+      "extracted_value": "Acme Precision Components Ltd.",
+      "normalized_value": "acme precision components",
+      "location_ref": "Lines 1-1",
+      "verbatim_excerpt": "Insured: Acme Precision Components Ltd.",
+      "confidence": "HIGH",
+      "legibility_status": "LEGIBLE",
+      "epistemic_status": "EXTRACTED_FROM_DOCUMENT"
+    },
+    {
+      "evidence_id": "EVD-006",
+      "doc_ref": "DOC-03",
+      "filename": "acme_coi.txt",
+      "document_type": "INSURANCE_CERTIFICATE",
+      "field_name": "coverage_amount",
+      "extracted_value": "GBP 5,000,000",
+      "normalized_value": "5000000 GBP",
+      "location_ref": "Lines 2-2",
+      "verbatim_excerpt": "Public Liability Limit: GBP 5,000,000",
+      "confidence": "HIGH",
+      "legibility_status": "LEGIBLE",
+      "epistemic_status": "EXTRACTED_FROM_DOCUMENT"
+    },
+    {
+      "evidence_id": "EVD-007",
+      "doc_ref": "DOC-03",
+      "filename": "acme_coi.txt",
+      "document_type": "INSURANCE_CERTIFICATE",
+      "field_name": "expiry_date",
+      "extracted_value": "2026-12-15",
+      "normalized_value": "2026-12-15",
+      "location_ref": "Lines 4-4",
+      "verbatim_excerpt": "Expiry Date: 2026-12-15",
+      "confidence": "HIGH",
+      "legibility_status": "LEGIBLE",
+      "epistemic_status": "EXTRACTED_FROM_DOCUMENT"
+    }
+  ],
+  "missing_evidence_report": [
+    {
+      "gap_id": "GAP-001",
+      "gap_type": "MISSING_DOCUMENT",
+      "expected_document_type": "TAX_CERTIFICATE",
+      "related_policy_rules": ["POL-03"],
+      "blocking_behavior": "RESUBMISSION_REQUIRED",
+      "missing_evidence_effect": "RESUBMISSION_ALLOWED",
+      "severity": "High",
+      "evidence_confidence": "UNVERIFIABLE",
+      "policy_compliance_status": "INDETERMINATE_MISSING_EVIDENCE",
+      "description": "No tax registration or VAT certificate was included in the submitted package.",
+      "remediation_action": "Request official VAT/Tax Registration Certificate issued to Acme Precision Components Ltd."
+    }
+  ],
+  "risk_findings": [
+    {
+      "finding_id": "RSK-001",
+      "category": "CROSS_DOCUMENT_CONTRADICTION",
+      "title": "Bank account holder legal name contradicts company registration",
+      "risk_severity": "High",
+      "evidence_confidence": "HIGH",
+      "policy_compliance_status": "NON_COMPLIANT_CONFIRMED",
+      "linked_escalation_condition": "CONTRADICTS (Precedence 2: HUMAN_REVIEW_REQUIRED)",
+      "affected_evidence_ids": ["EVD-001", "EVD-004"],
+      "comparison": {
+        "source_a": "DOC-01 (cert_of_incorp.txt, Lines 1-1): 'Acme Precision Components Ltd.'",
+        "source_b": "DOC-02 (acme_bank_letter.txt, Lines 1-1): 'Acme Trading Holdings Ltd.'"
+      },
+      "requires_human_review": true
+    },
+    {
+      "finding_id": "RSK-002",
+      "category": "EXPIRED_EVIDENCE",
+      "title": "Public Liability Insurance certificate expired prior to evaluation date",
+      "risk_severity": "High",
+      "evidence_confidence": "HIGH",
+      "policy_compliance_status": "NON_COMPLIANT_CONFIRMED",
+      "linked_escalation_condition": "FAILED_EXPIRED with REVIEW_REQUIRED (Precedence 2: HUMAN_REVIEW_REQUIRED)",
+      "affected_evidence_ids": ["EVD-007"],
+      "requires_human_review": true
+    },
+    {
+      "finding_id": "RSK-003",
+      "category": "MISSING_EVIDENCE",
+      "title": "Mandatory Tax Certificate omitted from submission",
+      "risk_severity": "High",
+      "evidence_confidence": "UNVERIFIABLE",
+      "policy_compliance_status": "INDETERMINATE_MISSING_EVIDENCE",
+      "linked_escalation_condition": "UNMET_MISSING_EVIDENCE with RESUBMISSION_ALLOWED (Precedence 3, overridden by Precedence 2)",
+      "affected_evidence_ids": [],
+      "requires_human_review": false
+    },
+    {
+      "finding_id": "RSK-004",
+      "category": "POLICY_AMBIGUITY",
+      "title": "Cyber coverage policy clause lacks minimum threshold and proof type",
+      "risk_severity": "Medium",
+      "evidence_confidence": "UNVERIFIABLE",
+      "policy_compliance_status": "NOT_EVALUABLE",
+      "linked_escalation_condition": "NOT_EVALUABLE AMBIGUOUS_POLICY (Precedence 2: HUMAN_REVIEW_REQUIRED)",
+      "affected_evidence_ids": [],
+      "requires_human_review": true
+    },
+    {
+      "finding_id": "RSK-005",
+      "category": "SCOPE_BOUNDARY_NOTE",
+      "title": "External registry and bank-account ownership checks not performed",
+      "risk_severity": "Informational",
+      "evidence_confidence": "UNVERIFIABLE",
+      "policy_compliance_status": "NOT_EVALUABLE",
+      "linked_escalation_condition": "Informational boundary note only",
+      "affected_evidence_ids": [],
+      "requires_human_review": false
+    }
+  ],
+  "policy_comparison": [
+    {
+      "rule_id": "POL-01",
+      "policy_source_ref": "Buyer Policy Clause 1",
+      "requirement_statement": "Supplier must provide a Company Registration extract confirming legal entity name and registration number.",
+      "is_mandatory": true,
+      "blocking_behavior": "BLOCKING",
+      "missing_evidence_effect": "RESUBMISSION_ALLOWED",
+      "rule_status": "SATISFIED",
+      "supporting_evidence_ids": ["EVD-001", "EVD-002"]
+    },
+    {
+      "rule_id": "POL-02",
+      "policy_source_ref": "Buyer Policy Clause 2",
+      "requirement_statement": "Supplier must provide a Bank Verification letter whose account holder matches the registered legal entity name.",
+      "is_mandatory": true,
+      "blocking_behavior": "REVIEW_REQUIRED",
+      "missing_evidence_effect": "RESUBMISSION_ALLOWED",
+      "rule_status": "FAILED_CONTRADICTION",
+      "supporting_evidence_ids": ["EVD-001", "EVD-004"]
+    },
+    {
+      "rule_id": "POL-03",
+      "policy_source_ref": "Buyer Policy Clause 3",
+      "requirement_statement": "Supplier must submit an official VAT or Tax Registration Certificate.",
+      "is_mandatory": true,
+      "blocking_behavior": "RESUBMISSION_REQUIRED",
+      "missing_evidence_effect": "RESUBMISSION_ALLOWED",
+      "rule_status": "UNMET_MISSING_EVIDENCE",
+      "supporting_evidence_ids": []
+    },
+    {
+      "rule_id": "POL-04",
+      "policy_source_ref": "Buyer Policy Clause 4",
+      "requirement_statement": "Supplier must hold active Public Liability Insurance of at least GBP 2,000,000 as of the evaluation_date.",
+      "is_mandatory": true,
+      "blocking_behavior": "REVIEW_REQUIRED",
+      "missing_evidence_effect": "RESUBMISSION_ALLOWED",
+      "rule_status": "FAILED_EXPIRED",
+      "supporting_evidence_ids": ["EVD-005", "EVD-006", "EVD-007"]
+    },
+    {
+      "rule_id": "POL-05",
+      "policy_source_ref": "Buyer Policy Clause 5",
+      "requirement_statement": "Supplier must carry adequate cyber coverage.",
+      "is_mandatory": true,
+      "blocking_behavior": "REVIEW_REQUIRED",
+      "missing_evidence_effect": "RESUBMISSION_ALLOWED",
+      "rule_status": "NOT_EVALUABLE",
+      "supporting_evidence_ids": [],
+      "explanation": "AMBIGUOUS_POLICY: Threshold amount and required certificate type are unspecified."
+    }
+  ]
+}
